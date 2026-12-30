@@ -1,0 +1,12 @@
+namespace blood_code
+
+@derive(std.Json)
+pub struct FileEditRequest {
+    pub edits: Vec<Edit>
+}
+
+pub fn edit_file(path: str, input: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let changes = std.json.decode<FileEditRequest>(input)?
+    let original = std.sys.Fs.read_regular_bounded(path, 1048576)?.to_str()?
+    std.json.encode(plan(Request { text: move original, edits: changes.edits.clone() }))
+}

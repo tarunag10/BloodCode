@@ -31,3 +31,7 @@ Run `blood bench` on the same pinned toolchain and hardware for repeated results
 Text buffer, LSP, syntax highlighting, ContextForge and AI Switchboard adapters, PTY, Git, review and UI.
 
 The compiler is pre-alpha. Use reviewed mature external components for security-sensitive networking, credentials and native sandboxing.
+
+## Read-only real file editing (v0.3)
+
+`./app edit-file path/to/source.txt < edits.json` reads a regular UTF-8 file up to 1 MiB and returns the proposed edited text as JSON. Use `{"edits":[{"offset":0,"remove":0,"insert":"prefix"}]}` as input. It never modifies the original. Opt-in write-back, editor UI and language servers are unimplemented.
