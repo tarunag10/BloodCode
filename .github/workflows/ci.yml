@@ -27,4 +27,5 @@ jobs:
       - shell: bash
         run: printf '%s\n' '2 3 5 10' | ./app | grep -x accept
       - run: python3 tests/integration.py
+      - run: python3 tests/host_integration.py
       - run: blood bench
