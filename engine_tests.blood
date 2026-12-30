@@ -1,0 +1,13 @@
+namespace blood_code
+
+test "contract case 1" {
+    assert edit_admission(2, 3, 5, 10)
+}
+
+test "contract case 2" {
+    assert !edit_admission(8, 3, 0, 10)
+}
+
+test "contract case 3" {
+    assert !edit_admission(0, 0, 1, std.u64.MAX)
+}
