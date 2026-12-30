@@ -1,0 +1,63 @@
+[
+  {
+    "input": {
+      "text": "hello world",
+      "edits": [
+        {
+          "offset": 0,
+          "remove": 5,
+          "insert": "goodbye"
+        },
+        {
+          "offset": 11,
+          "remove": 0,
+          "insert": "!"
+        }
+      ]
+    },
+    "expected": {
+      "ok": true,
+      "error": "",
+      "text": "goodbye world!"
+    }
+  },
+  {
+    "input": {
+      "text": "café",
+      "edits": [
+        {
+          "offset": 4,
+          "remove": 1,
+          "insert": "x"
+        }
+      ]
+    },
+    "expected": {
+      "ok": false,
+      "error": "invalid UTF-8 boundary",
+      "text": ""
+    }
+  },
+  {
+    "input": {
+      "text": "abcdef",
+      "edits": [
+        {
+          "offset": 1,
+          "remove": 3,
+          "insert": "x"
+        },
+        {
+          "offset": 2,
+          "remove": 1,
+          "insert": "y"
+        }
+      ]
+    },
+    "expected": {
+      "ok": false,
+      "error": "invalid edit range",
+      "text": ""
+    }
+  }
+]

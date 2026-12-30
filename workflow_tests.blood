@@ -1,0 +1,22 @@
+namespace blood_code
+
+test "JSON workflow case 1" {
+    let encoded = process_json("{\"text\":\"hello world\",\"edits\":[{\"offset\":0,\"remove\":5,\"insert\":\"goodbye\"},{\"offset\":11,\"remove\":0,\"insert\":\"!\"}]}")?
+    let result = std.json.decode<Response>(encoded)?
+    assert result.ok == true
+    assert result.error == ""
+}
+
+test "JSON workflow case 2" {
+    let encoded = process_json("{\"text\":\"café\",\"edits\":[{\"offset\":4,\"remove\":1,\"insert\":\"x\"}]}")?
+    let result = std.json.decode<Response>(encoded)?
+    assert result.ok == false
+    assert result.error == "invalid UTF-8 boundary"
+}
+
+test "JSON workflow case 3" {
+    let encoded = process_json("{\"text\":\"abcdef\",\"edits\":[{\"offset\":1,\"remove\":3,\"insert\":\"x\"},{\"offset\":2,\"remove\":1,\"insert\":\"y\"}]}")?
+    let result = std.json.decode<Response>(encoded)?
+    assert result.ok == false
+    assert result.error == "invalid edit range"
+}
