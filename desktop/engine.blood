@@ -1,0 +1,7 @@
+namespace code_desktop
+
+pub fn edit_admission(offset: u64, removed: u64, inserted: u64, length: u64) -> bool {
+    if !bloodworks.valid_span(offset, removed, length) { return false }
+    bloodworks.fits(length - removed, inserted, std.u64.MAX)
+}
+
