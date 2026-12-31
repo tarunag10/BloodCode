@@ -1,0 +1,5 @@
+namespace src.engine
+
+pub fn main() -> u64 {
+    index_doc("main")
+}

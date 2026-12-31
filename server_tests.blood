@@ -1,0 +1,180 @@
+namespace bloodcode
+
+const TEST_ROOT: str = "tests/corpus"
+
+fn body_text(res: http.Response) -> str {
+    std.text.from_utf8_lossy(res.body.as_bytes())
+}
+
+test "serves the dark search UI at /" {
+    provide { std.sys.SystemFs, App("".clone(), TEST_ROOT.clone()) } {
+        let res: http.Response = http.call(.Get, "/")
+        assert res.status == 200u16
+        assert res.content_type.starts_with("text/html")
+        let html: str = body_text(res)
+        assert html.contains("BloodCode")
+        assert html.contains("/api/search")
+        assert html.contains("/api/file")
+        assert html.contains("/api/symbols")
+        assert html.contains("/api/stats")
+        assert !html.contains("cdn.")
+        assert !html.contains("https://")
+    }
+}
+
+test "health and stats describe the seeded corpus" {
+    provide { std.sys.SystemFs, App("".clone(), TEST_ROOT.clone()) } {
+        let h: http.Response = http.call(.Get, "/api/health")
+        assert h.status == 200u16
+        let ht: str = body_text(h)
+        assert ht.contains("\"ok\":true")
+        assert ht.contains("\"files\":7")
+        let s: http.Response = http.call(.Get, "/api/stats")
+        assert s.status == 200u16
+        let st: str = body_text(s)
+        assert st.contains("\"files\":7")
+        assert st.contains("\"trigrams\":")
+        assert st.contains("\"postings\":")
+        assert st.contains("\"symbols\":")
+        assert st.contains("\"langs\":")
+        assert st.contains("\"lang\":\"blood\"")
+    }
+}
+
+test "search returns grouped hits with line, column and kind" {
+    provide { std.sys.SystemFs, App("".clone(), TEST_ROOT.clone()) } {
+        let r: http.Response = http.call(.Get, "/api/search?q=index_doc&limit=50")
+        assert r.status == 200u16
+        let t: str = body_text(r)
+        assert t.contains("\"path\":\"src/engine.blood\"")
+        assert t.contains("\"line\":7")
+        assert t.contains("\"kind\":\"text\"")
+        assert t.contains("\"lang\":\"blood\"")
+        assert t.contains("\"total_hits\":")
+        assert t.contains("\"candidates\":")
+        assert t.contains("\"files_scanned\":")
+        assert t.contains("\"text\":\"pub fn index_doc")
+        // phrase and symbol queries
+        let phr: http.Response = http.call(.Get, "/api/search?q=%22pub%20fn%20main%22")
+        assert phr.status == 200u16
+        let pt: str = body_text(phr)
+        assert pt.contains("src/main.blood")
+        assert !pt.contains("web/app.js")
+        let sym: http.Response = http.call(.Get, "/api/search?q=sym%3Aindex_doc")
+        assert sym.status == 200u16
+        let st: str = body_text(sym)
+        assert st.contains("\"kind\":\"symbol\"")
+        assert st.contains("\"path\":\"src/engine.blood\"")
+        assert st.contains("\"path\":\"src/util.py\"")
+        // language + negation filters
+        let lang: http.Response = http.call(.Get, "/api/search?q=index_doc%20lang%3Apython")
+        assert lang.status == 200u16
+        let lt: str = body_text(lang)
+        assert lt.contains("src/util.py")
+        assert !lt.contains("src/engine.blood")
+        let lim: http.Response = http.call(.Get, "/api/search?q=index_doc&limit=1")
+        assert lim.status == 200u16
+        assert body_text(lim).contains("\"total_hits\":")
+    }
+}
+
+test "search rejects missing and invalid queries" {
+    provide { std.sys.SystemFs, App("".clone(), TEST_ROOT.clone()) } {
+        let missing: http.Response = http.call(.Get, "/api/search")
+        assert missing.status == 400u16
+        let bad: http.Response = http.call(.Get, "/api/search?q=re%3A%28unclosed")
+        assert bad.status == 400u16
+        assert body_text(bad).contains("invalid_query")
+        let empty_q: http.Response = http.call(.Get, "/api/search?q=%20%20")
+        assert empty_q.status == 400u16
+    }
+}
+
+test "file preview stays under the root and rejects escapes" {
+    provide { std.sys.SystemFs, App("".clone(), TEST_ROOT.clone()) } {
+        let ok: http.Response = http.call(.Get, "/api/file?path=src/engine.blood&line=7")
+        assert ok.status == 200u16
+        let ot: str = body_text(ok)
+        assert ot.contains("pub fn index_doc")
+        assert ot.contains("\"line\":7")
+        assert ot.contains("\"lang\":\"blood\"")
+        assert ot.contains("\"total_lines\":13")
+        let ctx: http.Response = http.call(.Get, "/api/file?path=src/engine.blood&line=7&context=2")
+        assert ctx.status == 200u16
+        let ct: str = body_text(ctx)
+        assert ct.contains("8:     let n: u64 = text.len()")
+        assert ct.contains("7: pub fn index_doc")
+        let dotdot: http.Response = http.call(.Get, "/api/file?path=../package.blood&line=1")
+        assert dotdot.status == 400u16
+        let encoded: http.Response = http.call(.Get, "/api/file?path=src%2F..%2F..%2Fpackage.blood&line=1")
+        assert encoded.status == 400u16
+        let absolute: http.Response = http.call(.Get, "/api/file?path=%2Fetc%2Fpasswd&line=1")
+        assert absolute.status == 400u16
+        let missing_path: http.Response = http.call(.Get, "/api/file?line=1")
+        assert missing_path.status == 400u16
+        let unknown: http.Response = http.call(.Get, "/api/file?path=src/nope.blood&line=1")
+        assert unknown.status == 404u16
+    }
+}
+
+test "symbols outline and definitions over HTTP" {
+    provide { std.sys.SystemFs, App("".clone(), TEST_ROOT.clone()) } {
+        let out: http.Response = http.call(.Get, "/api/symbols?path=src/engine.blood")
+        assert out.status == 200u16
+        let ot: str = body_text(out)
+        assert ot.contains("\"name\":\"Store\"")
+        assert ot.contains("\"kind\":\"struct\"")
+        assert ot.contains("\"name\":\"index_doc\"")
+        assert ot.contains("\"kind\":\"fn\"")
+        assert ot.contains("\"line\":7")
+        let defs: http.Response = http.call(.Get, "/api/symbols?name=index_doc")
+        assert defs.status == 200u16
+        let dt: str = body_text(defs)
+        assert dt.contains("\"path\":\"src/engine.blood\"")
+        assert dt.contains("\"path\":\"src/util.py\"")
+        assert dt.contains("\"path\":\"web/app.js\"")
+        let escapes: http.Response = http.call(.Get, "/api/symbols?path=..%2Fpackage.blood")
+        assert escapes.status == 400u16
+        let nope: http.Response = http.call(.Get, "/api/symbols?path=src/nope.blood")
+        assert nope.status == 404u16
+        let no_param: http.Response = http.call(.Get, "/api/symbols")
+        assert no_param.status == 400u16
+    }
+}
+
+test "graph reports imports and importers" {
+    provide { std.sys.SystemFs, App("".clone(), TEST_ROOT.clone()) } {
+        let g: http.Response = http.call(.Get, "/api/graph?path=src/main.blood")
+        assert g.status == 200u16
+        let gt: str = body_text(g)
+        assert gt.contains("\"imports\":[\"src/engine.blood\"]")
+        assert gt.contains("\"importers\":[]")
+        let e: http.Response = http.call(.Get, "/api/graph?path=src/engine.blood")
+        assert e.status == 200u16
+        assert body_text(e).contains("\"importers\":[\"src/main.blood\"]")
+        let bad: http.Response = http.call(.Get, "/api/graph?path=..%2Fx.blood")
+        assert bad.status == 400u16
+        let nope: http.Response = http.call(.Get, "/api/graph?path=src/nope.blood")
+        assert nope.status == 404u16
+    }
+}
+
+test "reindex rebuilds the shared index and unknown routes 404" {
+    provide { std.sys.SystemFs, App("".clone(), TEST_ROOT.clone()) } {
+        let r: http.Response = http.call(.Post, "/api/reindex", "content-type: application/json\r\n", "{}")
+        assert r.status == 200u16
+        let rt: str = body_text(r)
+        assert rt.contains("\"files\":7")
+        assert rt.contains("\"symbols\":")
+        assert rt.contains("\"index_bytes\":")
+        let s: http.Response = http.call(.Get, "/api/search?q=index_doc")
+        assert s.status == 200u16
+        assert body_text(s).contains("src/engine.blood")
+        let bad_body: http.Response = http.call(.Post, "/api/reindex", "content-type: application/json\r\n", "{broken")
+        assert bad_body.status == 400u16
+        let nope: http.Response = http.call(.Get, "/api/nope")
+        assert nope.status == 404u16
+        let wrong: http.Response = http.call(.Delete, "/api/search")
+        assert wrong.status == 405u16
+    }
+}

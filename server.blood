@@ -1,0 +1,383 @@
+namespace bloodcode
+
+/// JSON body for `POST /api/reindex`.
+@derive(std.Json)
+struct ReindexBody {
+    root: str = "",
+    max_file_bytes: u64 = 0u64,
+}
+
+@derive(std.Json)
+struct HealthRes {
+    ok: bool,
+    files: u64,
+    version: str,
+}
+
+@derive(std.Json)
+struct FileRes {
+    path: str,
+    lang: str,
+    text: str,
+    line: u64,
+    lines: u64,
+    total_lines: u64,
+}
+
+@derive(std.Json)
+struct SymRes {
+    name: str,
+    kind: str,
+    line: u64,
+    container: str,
+}
+
+@derive(std.Json)
+struct SymbolsRes {
+    path: str,
+    symbols: Vec<SymRes>,
+}
+
+@derive(std.Json)
+struct DefRes {
+    path: str,
+    name: str,
+    kind: str,
+    line: u64,
+    container: str,
+}
+
+@derive(std.Json)
+struct GraphRes {
+    path: str,
+    imports: Vec<str>,
+    importers: Vec<str>,
+    out_degree: u64,
+    in_degree: u64,
+}
+
+@derive(std.Json)
+struct LangRes {
+    lang: str,
+    files: u64,
+    bytes: u64,
+}
+
+@derive(std.Json)
+struct StatsRes {
+    root: str,
+    files: u64,
+    bytes: u64,
+    lines: u64,
+    symbols: u64,
+    edges: u64,
+    trigrams: u64,
+    postings: u64,
+    index_bytes: u64,
+    index_ns: u64,
+    langs: Vec<LangRes>,
+}
+
+@derive(std.Json)
+struct ReindexRes {
+    files: u64,
+    bytes: u64,
+    symbols: u64,
+    edges: u64,
+    index_bytes: u64,
+    index_ns: u64,
+    ms: f64,
+}
+
+pub fn routes() -> Vec<http.Endpoint> {
+    [
+        http.get_route("/"),
+        http.get_route("/api/health"),
+        http.get_route("/api/search"),
+        http.get_route("/api/file"),
+        http.get_route("/api/symbols"),
+        http.get_route("/api/graph"),
+        http.get_route("/api/stats"),
+        http.post_route("/api/reindex"),
+    ]
+}
+
+fn bytes_to_text(b: [u8]) -> str {
+    let v: Vec<u8> = Vec.with_capacity<u8>(b.len())
+    v.push_bytes(b)
+    std.text.from_utf8_lossy(v.view_of())
+}
+
+fn query_of(req: http.Request) -> str {
+    bytes_to_text(req.query())
+}
+
+fn query_value(qstr: str, key: str) -> str {
+    try {
+        std.url.query_param(qstr.clone(), key)?
+    } catch {
+        _ => ""
+    }
+}
+
+/// True when `path` is a safe relative path: no leading `/`, no `..` segment, no backslash,
+/// no NUL, non-empty.
+pub fn is_safe_rel_path(path: str) -> bool {
+    if path.len() == 0 || path.len() > 1024u64 { return false }
+    if std.text.byte(path, 0) == 47u8 { return false }
+    let i: u64 = 0
+    while i < path.len() {
+        let b: u8 = std.text.byte(path, i)
+        if b == 0u8 || b == 92u8 { return false }
+        i += 1
+    }
+    // reject any segment equal to ".."
+    let mut_start: u64 = 0
+    let mut_j: u64 = 0
+    while mut_j <= path.len() {
+        let at_end: bool = mut_j == path.len()
+        if at_end || std.text.byte(path, mut_j) == 47u8 {
+            let seg: str = slice_str(path, mut_start, mut_j)
+            if seg == ".." { return false }
+            mut_start = mut_j + 1u64
+        }
+        mut_j += 1u64
+    }
+    true
+}
+
+fn persist_blob(state: std.sync.Shared<std.sync.Mutex<CodeIndex>>, data_path: str) needs { std.sys.Fs } {
+    if data_path.len() == 0 { return }
+    let blob: Vec<u8> = std.sync.Shared.with_mutex(state, { s => s.encode() })
+    let _ = try {
+        std.sys.Fs.write_atomic(data_path.clone(), blob.view_of())?
+    } catch {
+        _ => ()
+    }
+}
+
+fn dispatch(
+    state: std.sync.Shared<std.sync.Mutex<CodeIndex>>,
+    data_path: str,
+    root: str,
+    req: http.Request,
+) -> http.Response needs { std.sys.Fs } {
+    match req.route_id() {
+        0u32 => http.Response.text(200, INDEX_HTML.clone()).with_content_type("text/html; charset=utf-8"),
+        1u32 => {
+            let files: u64 = std.sync.Shared.with_mutex(state, { s => s.files.len() })
+            http.Response.json(200, HealthRes { ok: true, files, version: "0.5.0" })
+        }
+        2u32 => {
+            let qstr: str = query_of(req)
+            let q_raw: str = query_value(qstr.clone(), "q")
+            if q_raw.len() == 0u64 {
+                return http.Response.error_json(400, "missing_query", "q is required")
+            }
+            let limit_raw: u64 = std.num.parse_u64(query_value(qstr.clone(), "limit")) catch { _ => 20u64 }
+            let limit: u64 = if limit_raw < 1u64 { 1u64 } else if limit_raw > 200u64 { 200u64 } else { limit_raw }
+            let q: Query = parse_query(q_raw.clone())
+            if Query.is_empty(q) {
+                return http.Response.error_json(400, "empty_query", "query has no terms")
+            }
+            let t0: u64 = std.perf.now_ns()
+            let res: SearchResult = std.sync.Shared.with_mutex(state, { s =>
+                let pair = search_on_disk(root.clone(), s, q.clone(), limit)
+                pair.0
+            })
+            let t1: u64 = std.perf.now_ns()
+            if res.error.len() > 0u64 {
+                return http.Response.error_json(400, "invalid_query", res.error.clone())
+            }
+            http.Response.text(200, search_json(res, t1 - t0)).with_content_type("application/json")
+        }
+        3u32 => {
+            let qstr: str = query_of(req)
+            let path: str = query_value(qstr.clone(), "path")
+            if !is_safe_rel_path(path.clone()) {
+                return http.Response.error_json(400, "invalid_path", "path must be relative and stay under the root")
+            }
+            let line_raw: u64 = std.num.parse_u64(query_value(qstr.clone(), "line")) catch { _ => 1u64 }
+            let around: u64 = std.num.parse_u64(query_value(qstr.clone(), "context")) catch { _ => 0u64 }
+            let found: Option<FileRes> = std.sync.Shared.with_mutex(state, { s =>
+                match s.file_by_path(path.clone()) {
+                    .Some(id) => {
+                        let rel: str = s.files[id.to_u64()].path.clone()
+                        let lang: str = lang_name(s.files[id.to_u64()].lang)
+                        match read_relative_text(root.clone(), rel.clone()) {
+                            .Some(text) => {
+                                let li: LineIndex = LineIndex.build(text)
+                                let total: u64 = li.line_count()
+                                let center: u64 = if line_raw < 1u64 { 1u64 } else if line_raw > total { total } else { line_raw }
+                                if around == 0u64 {
+                                    .Some(FileRes {
+                                        path: rel, lang, line: center,
+                                        text: li.line_text(text.clone(), center - 1u64),
+                                        lines: 1u64, total_lines: total,
+                                    })
+                                } else {
+                                    let first: u64 = if center > around { center - around } else { 1u64 }
+                                    let last: u64 = if center + around > total { total } else { center + around }
+                                    let b: std.text.Builder = std.text.Builder.with_capacity(1024)
+                                    let ln: u64 = first
+                                    while ln <= last {
+                                        if ln > first { b.push_str("\n") }
+                                        b.push_str("${ln}: ${li.line_text(text.clone(), ln - 1u64)}")
+                                        ln += 1u64
+                                    }
+                                    .Some(FileRes { path: rel, lang, line: center, text: b.finish(), lines: last - first + 1u64, total_lines: total })
+                                }
+                            }
+                            .None => .None,
+                        }
+                    }
+                    .None => .None,
+                }
+            })
+            match found {
+                .Some(fr) => http.Response.json(200, fr),
+                .None => http.Response.error_json(404, "not_found", "file not in index"),
+            }
+        }
+        4u32 => {
+            let qstr: str = query_of(req)
+            let path: str = query_value(qstr.clone(), "path")
+            let name: str = query_value(qstr.clone(), "name")
+            if path.len() > 0u64 {
+                if !is_safe_rel_path(path.clone()) {
+                    return http.Response.error_json(400, "invalid_path", "path must be relative and stay under the root")
+                }
+                let found: Option<SymbolsRes> = std.sync.Shared.with_mutex(state, { s =>
+                    match s.file_by_path(path.clone()) {
+                        .Some(id) => {
+                            let rel: str = s.files[id.to_u64()].path.clone()
+                            let syms: Vec<Symbol> = s.outline(id)
+                            let out: Vec<SymRes> = Vec.with_capacity<SymRes>(syms.len())
+                            for sym in syms {
+                                out.push(SymRes { name: sym.name.clone(), kind: sym.kind.clone(), line: sym.line + 1u64, container: sym.container.clone() })
+                            }
+                            .Some(SymbolsRes { path: rel, symbols: out })
+                        }
+                        .None => .None,
+                    }
+                })
+                match found {
+                    .Some(sr) => return http.Response.json(200, sr),
+                    .None => return http.Response.error_json(404, "not_found", "file not in index"),
+                }
+            }
+            if name.len() > 0u64 {
+                let defs: Vec<DefRes> = std.sync.Shared.with_mutex(state, { s =>
+                    let found_defs: Vec<SymbolDef> = s.symbol_defs(name.clone())
+                    let out: Vec<DefRes> = Vec.with_capacity<DefRes>(found_defs.len())
+                    for d in found_defs {
+                        out.push(DefRes { path: d.path.clone(), name: d.sym.name.clone(), kind: d.sym.kind.clone(), line: d.sym.line + 1u64, container: d.sym.container.clone() })
+                    }
+                    out
+                })
+                return http.Response.json(200, defs)
+            }
+            http.Response.error_json(400, "missing_param", "path or name is required")
+        }
+        5u32 => {
+            let qstr: str = query_of(req)
+            let path: str = query_value(qstr.clone(), "path")
+            if !is_safe_rel_path(path.clone()) {
+                return http.Response.error_json(400, "invalid_path", "path must be relative and stay under the root")
+            }
+            let found: Option<GraphRes> = std.sync.Shared.with_mutex(state, { s =>
+                match s.file_by_path(path.clone()) {
+                    .Some(id) => {
+                        let rel: str = s.files[id.to_u64()].path.clone()
+                        let outs: Vec<u32> = imports_of(s.edges.view_of(), id)
+                        let ins: Vec<u32> = dependents(s.edges.view_of(), id)
+                        let ov: Vec<str> = Vec.with_capacity<str>(outs.len())
+                        for o in outs { ov.push(s.files[o.to_u64()].path.clone()) }
+                        let iv: Vec<str> = Vec.with_capacity<str>(ins.len())
+                        for o in ins { iv.push(s.files[o.to_u64()].path.clone()) }
+                        .Some(GraphRes { path: rel, imports: ov, importers: iv, out_degree: outs.len(), in_degree: ins.len() })
+                    }
+                    .None => .None,
+                }
+            })
+            match found {
+                .Some(gr) => http.Response.json(200, gr),
+                .None => http.Response.error_json(404, "not_found", "file not in index"),
+            }
+        }
+        6u32 => {
+            let st: StatsRes = std.sync.Shared.with_mutex(state, { s =>
+                let lss: Vec<LangStat> = s.lang_stats()
+                let lr: Vec<LangRes> = Vec.with_capacity<LangRes>(lss.len())
+                for l in lss { lr.push(LangRes { lang: l.lang.clone(), files: l.files, bytes: l.bytes }) }
+                StatsRes {
+                    root: s.root.clone(),
+                    files: s.files.len(),
+                    bytes: s.total_bytes(),
+                    lines: s.total_lines(),
+                    symbols: s.total_symbols(),
+                    edges: s.edges.len(),
+                    trigrams: s.trigrams.entries.len(),
+                    postings: s.trigrams.posting_total,
+                    index_bytes: s.index_bytes,
+                    index_ns: s.index_ns,
+                    langs: lr,
+                }
+            })
+            http.Response.json(200, st)
+        }
+        7u32 => {
+            let body: [u8] = req.body_bytes()
+            let mut_new_root: str = root.clone()
+            let mut_max: u64 = DEFAULT_MAX_FILE_BYTES
+            if body.len() > 0u64 {
+                let parsed: ReindexBody = std.json.decode_bytes<ReindexBody>(body) catch {
+                    _ => return http.Response.error_json(400, "invalid_json", "body must be {\"root\":\"...\"}")
+                }
+                if parsed.root.len() > 0u64 { mut_new_root = parsed.root.clone() }
+                if parsed.max_file_bytes > 0u64 { mut_max = parsed.max_file_bytes }
+            }
+            let t0: u64 = std.perf.now_ns()
+            let (fresh, stats) = build_index(mut_new_root.clone(), mut_max)
+            let t1: u64 = std.perf.now_ns()
+            let mut_fresh: CodeIndex = fresh
+            mut_fresh.index_ns = t1 - t0
+            mut_fresh.index_bytes = mut_fresh.encode().len()
+            let nfiles: u64 = mut_fresh.files.len()
+            let nbytes: u64 = mut_fresh.total_bytes()
+            let nsyms: u64 = mut_fresh.total_symbols()
+            let nedges: u64 = mut_fresh.edges.len()
+            let nidx: u64 = mut_fresh.index_bytes
+            std.sync.Shared.with_mutex(state, { mut s => s.replace_with(mut_fresh.clone()) })
+            persist_blob(state, data_path.clone())
+            http.Response.json(200, ReindexRes {
+                files: nfiles, bytes: nbytes, symbols: nsyms, edges: nedges,
+                index_bytes: nidx, index_ns: t1 - t0,
+                ms: (t1 - t0).to_f64() / 1_000_000.0,
+            })
+        }
+        _ => http.Response.error_json(404, "not_found", "route not found"),
+    }
+}
+
+/// `http.App` layer: serves the dark search UI and the JSON API over one shared index.
+/// On startup the index is loaded from `data_path`, or built from `root` and saved.
+fn init_state(data_path: str, root: str) -> std.sync.Shared<std.sync.Mutex<CodeIndex>> needs { std.sys.Fs } {
+    std.sync.Shared.new_mutex<CodeIndex>(load_or_seed(data_path, root))
+}
+
+pub layer App(data_path: str, root: str): http.App needs { std.sys.Fs } {
+    let state: std.sync.Shared<std.sync.Mutex<CodeIndex>> = init_state(data_path, root)
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        let rts: Vec<http.Endpoint> = routes()
+        for i in 0..rts.len() {
+            b.add_endpoint(rts[i], i.to_u32())?
+        }
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) { return res }
+        dispatch(state, data_path.clone(), root.clone(), req)
+    }
+}

@@ -1,0 +1,258 @@
+namespace bloodcode
+
+// Effectful helpers shared by the CLI and the HTTP layer: walking a source tree, reading files
+// without tripping over binaries, and loading/saving the binary index. The engine modules stay
+// pure; every filesystem effect lives here.
+
+pub const DEFAULT_MAX_FILE_BYTES: u64 = 2_000_000u64
+
+pub struct BuildStats {
+    pub walked: u64,
+    pub indexed: u64,
+    pub bytes: u64,
+    pub skipped_ext: u64,
+    pub skipped_binary: u64,
+    pub skipped_big: u64,
+    pub skipped_unreadable: u64,
+}
+
+pub fn BuildStats.new() -> BuildStats {
+    BuildStats { walked: 0u64, indexed: 0u64, bytes: 0u64, skipped_ext: 0u64, skipped_binary: 0u64, skipped_big: 0u64, skipped_unreadable: 0u64 }
+}
+
+pub fn join_path(root: str, rel: str) -> str {
+    if root.len() == 0 { return rel.clone() }
+    if rel.len() == 0 { return root.clone() }
+    if std.text.ends_with(root, "/") { return "${root}${rel}" }
+    "${root}/${rel}"
+}
+
+/// Extensions treated as binary without opening the file.
+pub fn is_binary_ext(path: str) -> bool {
+    let ext: str = extension_of(path)
+    if ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "gif" || ext == "ico" || ext == "webp" || ext == "icns" { return true }
+    if ext == "pdf" || ext == "zip" || ext == "tar" || ext == "gz" || ext == "tgz" || ext == "bz2" || ext == "xz" || ext == "lz4" || ext == "zst" { return true }
+    if ext == "so" || ext == "a" || ext == "o" || ext == "bin" || ext == "exe" || ext == "dll" || ext == "dylib" || ext == "wasm" || ext == "class" || ext == "jar" { return true }
+    if ext == "woff" || ext == "woff2" || ext == "ttf" || ext == "otf" || ext == "eot" || ext == "ttc" { return true }
+    if ext == "mp3" || ext == "mp4" || ext == "wav" || ext == "ogg" || ext == "webm" || ext == "flac" || ext == "mov" || ext == "avi" { return true }
+    if ext == "bcidx" || ext == "sqlite" || ext == "db" || ext == "pyc" || ext == "bls" || ext == "gguf" { return true }
+    false
+}
+
+priv fn is_skip_dir(name: str) -> bool {
+    name == ".git" || name == "node_modules" || name == "target" || name == ".blood" || name == "__pycache__" || name == ".hg" || name == ".svn"
+}
+
+priv fn walk_rec(root: str, rel: str, mut out: Vec<str>) needs { std.sys.Fs } {
+    let dir: str = join_path(root, rel)
+    let entries: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list(dir)?
+    } catch {
+        _ => return
+    }
+    for e in entries {
+        let name: str = e.name.clone()
+        if name == "." || name == ".." { continue }
+        let child_rel: str = if rel.len() == 0 { name.clone() } else { "${rel}/${name}" }
+        if e.kind is std.sys.FileKind.Dir {
+            if !is_skip_dir(name) { walk_rec(root, child_rel, mut out) }
+        } else if e.kind is std.sys.FileKind.File {
+            out.push(child_rel)
+        }
+    }
+}
+
+/// Relative paths of every regular file under `root`, sorted lexicographically for deterministic
+/// indexing. Skips `.git`, `node_modules`, `target`, `.blood`, `__pycache__` and symlinks.
+pub fn walk_files(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = Vec.new<str>()
+    walk_rec(root, "", mut out)
+    out.sort_by(|a: str, b: str| -> std.Ordering { a.cmp(b) })
+    out
+}
+
+/// Reads a file as bytes; returns None when unreadable or when a NUL byte appears in the first
+/// 8 KiB (binary sniff).
+pub fn read_text_lossy(path: str) -> Option<str> needs { std.sys.Fs } {
+    let bytes: Vec<u8> = try {
+        std.sys.Fs.read(path)?
+    } catch {
+        _ => return .None
+    }
+    if has_nul(bytes.view_of()) { return .None }
+    .Some(std.text.from_utf8_lossy(bytes.view_of()))
+}
+
+pub fn has_nul(bytes: [u8]) -> bool {
+    let sniff: u64 = if bytes.len() < 8192u64 { bytes.len() } else { 8192u64 }
+    let i: u64 = 0
+    while i < sniff {
+        if bytes[i] == 0u8 { return true }
+        i += 1
+    }
+    false
+}
+
+/// Reads `root/rel` into bytes; returns None on read error.
+pub fn read_relative(root: str, rel: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    try {
+        .Some(std.sys.Fs.read(join_path(root, rel))?)
+    } catch {
+        _ => .None
+    }
+}
+
+/// Reads `root/rel` as text (lossy UTF-8), or None when unreadable / binary.
+pub fn read_relative_text(root: str, rel: str) -> Option<str> needs { std.sys.Fs } {
+    match read_relative(root, rel) {
+        .Some(bytes) => {
+            if has_nul(bytes.view_of()) { return .None }
+            .Some(std.text.from_utf8_lossy(bytes.view_of()))
+        }
+        .None => .None,
+    }
+}
+
+/// Walks `root` and builds a fresh index entirely in memory. Pure engine calls happen inside;
+/// this function is the only place files are opened during indexing.
+pub fn build_index(root: str, max_bytes: u64) -> (CodeIndex, BuildStats) needs { std.sys.Fs } {
+    let rels: Vec<str> = walk_files(root)
+    let stats: BuildStats = BuildStats.new()
+    stats.walked = rels.len()
+    let b: IndexBuilder = IndexBuilder.new()
+    let t0: u64 = std.perf.now_ns()
+    for rel in rels {
+        if is_binary_ext(rel) {
+            stats.skipped_ext += 1u64
+            continue
+        }
+        let full: str = join_path(root, rel)
+        let bytes: Vec<u8> = try {
+            std.sys.Fs.read(full.clone())?
+        } catch {
+            _ => {
+                stats.skipped_unreadable += 1u64
+                continue
+            }
+        }
+        if bytes.len() > max_bytes {
+            stats.skipped_big += 1u64
+            continue
+        }
+        if has_nul(bytes.view_of()) {
+            stats.skipped_binary += 1u64
+            continue
+        }
+        let text: str = std.text.from_utf8_lossy(bytes.view_of())
+        let mtime: u64 = try {
+            std.sys.Fs.stat(full.clone())?.modified.ns.to_u64()
+        } catch {
+            _ => 0u64
+        }
+        let _id: u32 = IndexBuilder.add_file(mut b, rel, text, mtime)
+        stats.indexed += 1u64
+        stats.bytes += bytes.len()
+    }
+    let ix0: CodeIndex = IndexBuilder.finish(b)
+    let t1: u64 = std.perf.now_ns()
+    ix0.root = root.clone()
+    ix0.index_ns = t1 - t0
+    (ix0, stats)
+}
+
+pub fn load_index_file(path: str) -> Option<CodeIndex> needs { std.sys.Fs } {
+    let bytes: Vec<u8> = try {
+        std.sys.Fs.read(path.clone())?
+    } catch {
+        _ => return .None
+    }
+    if bytes.len() == 0u64 { return .None }
+    CodeIndex.decode(bytes.view_of())
+}
+
+pub fn save_index_file(path: str, ix: CodeIndex) -> bool needs { std.sys.Fs } {
+    if path.len() == 0 { return false }
+    let parent: str = try {
+        std.path.parent(path.clone())?
+    } catch {
+        std.NotFound { .. } => ""
+    }
+    if parent.len() > 0 { std.sys.Fs.make_dir_all(parent.clone()) ?? () }
+    let blob: Vec<u8> = ix.encode()
+    let done: bool = false
+    try {
+        std.sys.Fs.write_atomic(path.clone(), blob.view_of())?
+        done = true
+    } catch {
+        _ => ()
+    }
+    done
+}
+
+/// Loads `data_path` when it decodes to a non-empty index; otherwise indexes `root` and saves it.
+pub fn load_or_seed(data_path: str, root: str) -> CodeIndex needs { std.sys.Fs } {
+    if data_path.len() > 0 {
+        match load_index_file(data_path.clone()) {
+            .Some(ix) => {
+                if ix.files.len() > 0u64 { return ix }
+            }
+            .None => (),
+        }
+    }
+    let (ix2, _stats) = build_index(root.clone(), DEFAULT_MAX_FILE_BYTES)
+    if data_path.len() > 0 {
+        let _ = save_index_file(data_path.clone(), ix2)
+    }
+    ix2
+}
+
+/// Runs a query end to end over the on-disk root: trigram pruning, static filters, then reading
+/// only the candidate files. This is the measured search path for the CLI, the API and the bench.
+pub fn run_search(ix: CodeIndex, q: Query, limit: u64) -> SearchResult needs { std.sys.Fs } {
+    let cands: Vec<u32> = ix.candidate_files(q)
+    let loaded: Vec<LoadedFile> = Vec.with_capacity<LoadedFile>(cands.len())
+    for id in cands {
+        let rel: str = ix.files[id.to_u64()].path.clone()
+        match read_relative_text(ix.root.clone(), rel) {
+            .Some(text) => loaded.push(LoadedFile { file: id, text }),
+            .None => (),
+        }
+    }
+    let mut_res: SearchResult = ix.search_loaded(loaded, q, limit)
+    mut_res.candidates = cands.len()
+    mut_res
+}
+
+/// Runs a query against the index, reading candidate files from `root` (used by the HTTP layer
+/// inside a mutex so the index cannot change mid-query).
+pub fn search_on_disk(root: str, ix: CodeIndex, q: Query, limit: u64) -> (SearchResult, u64) needs { std.sys.Fs } {
+    let cands: Vec<u32> = ix.candidate_files(q)
+    let loaded: Vec<LoadedFile> = Vec.with_capacity<LoadedFile>(cands.len())
+    for id in cands {
+        match read_relative_text(root.clone(), ix.files[id.to_u64()].path.clone()) {
+            .Some(text) => loaded.push(LoadedFile { file: id, text }),
+            .None => (),
+        }
+    }
+    let mut_res: SearchResult = ix.search_loaded(loaded, q, limit)
+    mut_res.candidates = cands.len()
+    (mut_res, cands.len())
+}
+
+/// Replaces the contents of `ix` with `fresh` in place (keeps the shared mutex allocation).
+pub fn CodeIndex.replace_with(mut ix: CodeIndex, fresh: CodeIndex) {
+    ix.root = fresh.root.clone()
+    ix.files = fresh.files.clone()
+    ix.fsyms = fresh.fsyms.clone()
+    ix.edges = fresh.edges.clone()
+    ix.trigrams = fresh.trigrams.clone()
+    ix.index_bytes = fresh.index_bytes
+    ix.index_ns = fresh.index_ns
+}
+
+/// Zero-padded millisecond text with two decimals, e.g. "12.34".
+pub fn fmt_ms(ns: u64) -> str {
+    let whole: u64 = ns / 1_000_000u64
+    let frac: u64 = (ns % 1_000_000u64) / 10_000u64
+    if frac < 10u64 { "${whole}.0${frac}" } else { "${whole}.${frac}" }
+}

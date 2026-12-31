@@ -1,0 +1,12 @@
+namespace src.engine
+
+pub struct Store {
+    pub entries: u64,
+}
+
+pub fn index_doc(text: str) -> u64 {
+    let n: u64 = text.len()
+    n
+}
+
+priv fn helper() -> u64 { index_doc("x") }

@@ -182,7 +182,7 @@ test "trigram pruning matches brute force on small corpus" {
 }
 
 test "unicode content survives tokenization and search" {
-    let text: str = "// café comment\npub fn greeting() -> str { \"héllo wörld\" }\nlet π: u64 = 3u64\n"
+    let text: str = "// café comment\npub fn greeting() -> str { \"héllo wörld\" }\nlet π: u64 = 3u64"
     let b: IndexBuilder = IndexBuilder.new()
     let _ = IndexBuilder.add_file(mut b, "src/uni.blood", text, 1u64)
     let ix: CodeIndex = IndexBuilder.finish(b)
