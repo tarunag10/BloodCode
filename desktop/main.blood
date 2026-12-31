@@ -1,19 +1,108 @@
 namespace code_desktop
 
+priv const SAMPLE: str = "{\"text\":\"hello world\",\"edits\":[{\"offset\":0,\"remove\":5,\"insert\":\"goodbye\"},{\"offset\":11,\"remove\":0,\"insert\":\"!\"}]}"
+priv const MAX_INPUT_BYTES: u64 = 1048576
+priv const PREVIEW_BYTES: u64 = 120
+
 @derive(Eq)
-enum Msg { Edit(str), Analyze, Clear }
+enum Msg { Edit(str), Analyze, LoadSample, Clear }
+
+struct Summary {
+    status: str
+    edits_line: str
+    result_len_line: str
+    removed_line: str
+    inserted_line: str
+    delta_line: str
+    preview: str
+}
 
 struct State {
-    input: str = "{\"text\":\"hello world\",\"edits\":[{\"offset\":0,\"remove\":5,\"insert\":\"goodbye\"},{\"offset\":11,\"remove\":0,\"insert\":\"!\"}]}"
-    result: str = "Ready"
+    input: str = SAMPLE
+    status: str = "Ready"
+    edits_line: str = "Edits applied: -"
+    result_len_line: str = "Result length: -"
+    removed_line: str = "Bytes removed: -"
+    inserted_line: str = "Bytes inserted: -"
+    delta_line: str = "Size delta: -"
+    preview: str = "Result preview: -"
+}
+
+fn empty_summary() -> Summary {
+    Summary {
+        status: "Ready",
+        edits_line: "Edits applied: -",
+        result_len_line: "Result length: -",
+        removed_line: "Bytes removed: -",
+        inserted_line: "Bytes inserted: -",
+        delta_line: "Size delta: -",
+        preview: "Result preview: -",
+    }
+}
+
+priv fn preview_of(text: str) -> str {
+    if text.len() <= PREVIEW_BYTES { return text.clone() }
+    let cut: u64 = PREVIEW_BYTES
+    if !text.is_char_boundary(cut) { cut = 119 }
+    if !text.is_char_boundary(cut) { cut = 118 }
+    if !text.is_char_boundary(cut) { cut = 117 }
+    if !text.is_char_boundary(cut) { cut = 0 }
+    let head = text[0..cut]
+    "${head}..."
+}
+
+fn analyze_summary(input: str) -> Summary {
+    let out = empty_summary()
+    if input.len() > MAX_INPUT_BYTES {
+        out.status = "Input exceeds 1 MiB"
+        return out
+    }
+    let encoded = process_json(input) ?? ""
+    let r = std.json.decode<Response>(encoded) catch {
+        std.json.Bad { .. } => {
+            out.status = "Invalid JSON"
+            return out
+        }
+    }
+    if !r.ok {
+        out.status = r.error.clone()
+        return out
+    }
+    out.status = "Analysis complete: ${r.edits_applied} edits"
+    out.edits_line = "Edits applied: ${r.edits_applied}"
+    out.result_len_line = "Result length: ${r.result_len}"
+    out.removed_line = "Bytes removed: ${r.bytes_removed_total}"
+    out.inserted_line = "Bytes inserted: ${r.bytes_inserted_total}"
+    out.delta_line = "Size delta: ${r.size_delta}"
+    out.preview = "Result preview: ${preview_of(r.text)}"
+    out
 }
 
 fn analyze(input: str) -> str {
-    if input.len() > 1048576 { return "Input exceeds 1 MiB" }
-    let encoded = process_json(input) ?? ""
-    let result = std.json.decode<Response>(encoded) catch { std.json.Bad { .. } => return "Invalid JSON" }
-    if !result.ok { return result.error.clone() }
-    result.text.clone()
+    let r = analyze_summary(input)
+    if !r.status.starts_with("Analysis complete") { return r.status.clone() }
+    "${r.status} | ${r.edits_line} | ${r.result_len_line} | ${r.removed_line} | ${r.inserted_line} | ${r.delta_line} | ${r.preview}"
+}
+
+fn reset_state(mut s: State) {
+    let base = empty_summary()
+    s.status = base.status
+    s.edits_line = base.edits_line
+    s.result_len_line = base.result_len_line
+    s.removed_line = base.removed_line
+    s.inserted_line = base.inserted_line
+    s.delta_line = base.delta_line
+    s.preview = base.preview
+}
+
+fn apply_summary(mut s: State, move r: Summary) {
+    s.status = r.status
+    s.edits_line = r.edits_line
+    s.result_len_line = r.result_len_line
+    s.removed_line = r.removed_line
+    s.inserted_line = r.inserted_line
+    s.delta_line = r.delta_line
+    s.preview = r.preview
 }
 
 fn draw(s: State, mut v: ui.View<Msg>) {
@@ -23,30 +112,51 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     let result_style = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.all(16.0), radius: 10.0 })
     v.col("root", ui.Box { h: .Fill, gap: 16.0, style: root }) { mut v =>
         v.text("title", "BloodCode", title)
-        v.label("UTF-8 code edit preview")
+        v.label("Validate byte edits and preview the resulting text. UTF-8 boundaries remain external.")
         v.field("input", "Edit request JSON", s.input, ui.FieldSpec { h: .Fixed(42.0) }) { move value => .Edit(move value) }
         v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
-            v.button("analyze", "Preview edits", .Analyze)
+            v.button("analyze", "Analyze", .Analyze)
+            v.button("sample", "Load sample", .LoadSample)
             v.button("clear", "Clear", .Clear)
         }
         v.col("result", ui.Box { style: result_style, gap: 8.0 }) { mut v =>
             v.label("Summary")
-            v.label(s.result)
+            v.label(s.edits_line)
+            v.label(s.result_len_line)
+            v.label(s.removed_line)
+            v.label(s.inserted_line)
+            v.label(s.delta_line)
+            v.label(s.status)
+            v.label(s.preview)
         }
     }
 }
 
 fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     match msg {
-        .Edit(value) => { s.input = value.clone(); s.result = "Ready" }
-        .Analyze => s.result = analyze(s.input)
-        .Clear => { s.input = ""; s.result = "Ready" }
+        .Edit(value) => {
+            s.input = value.clone()
+            reset_state(mut s)
+        }
+        .Analyze => {
+            let r = analyze_summary(s.input)
+            apply_summary(mut s, r)
+        }
+        .LoadSample => {
+            s.input = SAMPLE.clone()
+            reset_state(mut s)
+            s.status = "Sample loaded"
+        }
+        .Clear => {
+            s.input = ""
+            reset_state(mut s)
+        }
     }
     move cmds
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost } { ui.run("BloodCode", 720.0, 340.0, State {}, draw, on) }
+    provide { ui.WindowHost } { ui.run("BloodCode", 720.0, 560.0, State {}, draw, on) }
 }
 
 pub fn bench_desktop_action(mut b: std.perf.Bencher) -> u64 {

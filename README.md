@@ -1,37 +1,98 @@
 # BloodCode
 
-**Experimental v0.2 JSON CLI; not a finished desktop application.** Original native coding environment; this kernel validates byte edits and prevents resulting size overflow. UTF-8/rope boundaries remain external.
+Status: **complete v1.0.0**. Native Blood JSON CLI and desktop app that validate byte edits and prevent resulting size overflow. UTF-8/rope boundaries remain external.
 
-Consumes BloodWorks 0.1.1 at immutable revision `1530f09bf38057655e7bdf5b6d4a698cc35c6191`. [BloodWorks](https://github.com/tarunag10/BloodWorks).
+BloodCode is an original native coding-environment kernel. It consumes BloodWorks 0.1.1 at immutable revision `1530f09bf38057655e7bdf5b6d4a698cc35c6191` ([BloodWorks](https://github.com/tarunag10/BloodWorks)) and applies an ordered list of `{offset, remove, insert}` byte edits to a supplied text buffer.
 
-## Run native CLI
+## Capabilities
 
-Requires Blood 0.0.26, Clang 16+ and Git. Run `blood pkg lock`, `blood pkg fetch`, `blood check`, `blood lint`, `blood test --engine native`, `blood build blood_code.main -o app`, then `printf '2 3 5 10\n' | ./app`. The legacy command accepts four unsigned decimal fields separated by spaces. The v0.2 command accepts a JSON object on stdin, returning a structured JSON result. Malformed input exits 2. Domain rejection returns an object with ok=false. This command is a small deterministic kernel interface, not a GUI.
+- Apply edits in order; each edit is a half-open byte span `[offset, offset + remove)` replaced by `insert`.
+- Reject overlapping edits, out-of-range spans, edits that split UTF-8 code points, and overflow in offset/remove/length arithmetic.
+- Enforce input and output limits: input text <= 1 MiB, at most 4096 edits, each insert <= 1 MiB, resulting text <= 1 MiB.
+- Return deterministic counters: `edits_applied`, `bytes_removed_total`, `bytes_inserted_total`, `result_len`, and signed `size_delta`.
+- Preserve exact error strings: `input limit`, `invalid edit range`, `invalid UTF-8 boundary`, `output limit`.
+- Native desktop app (`desktop/`) to edit a request, load a sample, analyze, clear, and preview the result.
 
-## Structured workflow
+## JSON contract
 
-Applies a batch of ordered, nonoverlapping UTF-8 byte edits to a document. Offsets refer to the original text. Rejects overlapping ranges, non-boundary offsets, and output beyond one MiB.
+Request:
 
-```sh
-./app < tests/example.json
+```json
+{"text":"hello world","edits":[{"offset":0,"remove":5,"insert":"goodbye"},{"offset":11,"remove":0,"insert":"!"}]}
 ```
 
-Input and expected response examples are in `tests/cases.json`. The CLI is read-only and does not execute external applications. The maximum input size is 1 MiB. Verify the full JSON output and malformed input handling with `python3 tests/integration.py` after building.
+Response:
 
-## Contract
+```json
+{"ok":true,"error":"","text":"goodbye world!","edits_applied":2,"bytes_removed_total":5,"bytes_inserted_total":8,"result_len":14,"size_delta":3}
+```
 
-`edit_admission(offset: u64, removed: u64, inserted: u64, length: u64) -> bool`
+On any domain rejection `ok` is `false`, `error` holds the message, `text` is `""`, and every counter is `0`.
 
-## Benchmarks
+## Limits
 
-Run `blood bench` on the same pinned toolchain and hardware for repeated results. No measured results have been claimed before CI verification.
+| Limit | Value |
+| --- | --- |
+| Input text | 1 MiB (1048576 bytes) |
+| Edits per request | 4096 |
+| Insert length per edit | 1 MiB |
+| Resulting text | 1 MiB |
+| `offset`, `remove` arithmetic | checked, no `u64` wrap |
 
-## Remaining work
+## Commands
 
-Text buffer, LSP, syntax highlighting, ContextForge and AI Switchboard adapters, PTY, Git, review and UI.
+Requires Blood `0.0.28`, Clang 18+ and Git. Use `BLOOD_TOOLCHAIN=local` when your toolchain is installed under `~/.blood` and `~/.local/clang18`.
 
-The compiler is pre-alpha. Use reviewed mature external components for security-sensitive networking, credentials and native sandboxing.
+```sh
+blood pkg lock
+blood pkg fetch
+blood check
+blood lint
+blood test
+blood test --engine native
+blood build blood_code.main -o app
+python3 tests/integration.py
+python3 evals/run.py
+blood bench
+```
 
-## Read-only real file editing (v0.3)
+CLI usage:
 
-`./app edit-file path/to/source.txt < edits.json` reads a regular UTF-8 file up to 1 MiB and returns the proposed edited text as JSON. Use `{"edits":[{"offset":0,"remove":0,"insert":"prefix"}]}` as input. It never modifies the original. Opt-in write-back, editor UI and language servers are unimplemented.
+- `./app` with JSON on stdin prints the JSON response, exit `0` on success, `2` on malformed JSON/overflow.
+- `./app edit-file PATH` with `{"edits":[...]}` on stdin applies edits to the file at `PATH` (read-only) and prints the response.
+- Four integers `offset removed inserted length` on stdin print `accept` or `reject` via the edit-admission kernel.
+
+Desktop:
+
+```sh
+cd desktop
+blood pkg lock
+blood check
+blood test
+blood build code_desktop.main -o desktop-app
+```
+
+## Integration and evals
+
+- `tests/integration.py` runs `./app` on every case in `tests/cases.json`, asserts exact JSON equality and asserts malformed JSON exits `2`.
+- `tests/host_integration.py` exercises the `edit-file` flow against a temporary file.
+- `evals/run.py` builds `evals/eval_app` and scores `evals/cases.json`; it exits `0` only when `pass_rate_bps >= 9000`.
+- `examples/valid.json` and `examples/invalid.json` are sample requests.
+
+## Architecture
+
+- `workflow.blood`: `Edit`, `Request`, `Response`, `plan`, `process_json`, benchmarks.
+- `engine.blood`: `edit_admission` (span + size-overflow kernel) and its benchmark.
+- `file_edit.blood`: read-only file edit entry point for `edit-file`.
+- `main.blood`: stdin JSON CLI, file-edit CLI, admission probe.
+- `desktop/`: native UI; `kernel.blood` and `engine.blood` mirror the CLI domain (verified by CI), `main.blood` holds app state and views.
+- `evals/`: held-out scoring harness.
+- `docs/ARCHITECTURE.md`: detailed design and invariants.
+
+## Honest limitations
+
+- Byte offsets are UTF-8 byte offsets, not character indices; callers must pass valid boundaries themselves (the kernel rejects invalid boundaries rather than normalizing them).
+- There is no rope, undo history, syntax highlighting, or file watching; edits are applied to one supplied snapshot in one pass.
+- Edits must be sorted and non-overlapping; overlapping or backwards edits are rejected instead of merged.
+- The desktop preview is capped at 120 bytes plus an ellipsis and is read-only.
+- The 1 MiB result cap means the kernel cannot grow a buffer beyond 1 MiB, even when the input is smaller.

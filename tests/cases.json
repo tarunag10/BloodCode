@@ -18,7 +18,12 @@
     "expected": {
       "ok": true,
       "error": "",
-      "text": "goodbye world!"
+      "text": "goodbye world!",
+      "edits_applied": 2,
+      "bytes_removed_total": 5,
+      "bytes_inserted_total": 8,
+      "result_len": 14,
+      "size_delta": 3
     }
   },
   {
@@ -35,7 +40,12 @@
     "expected": {
       "ok": false,
       "error": "invalid UTF-8 boundary",
-      "text": ""
+      "text": "",
+      "edits_applied": 0,
+      "bytes_removed_total": 0,
+      "bytes_inserted_total": 0,
+      "result_len": 0,
+      "size_delta": 0
     }
   },
   {
@@ -57,7 +67,204 @@
     "expected": {
       "ok": false,
       "error": "invalid edit range",
-      "text": ""
+      "text": "",
+      "edits_applied": 0,
+      "bytes_removed_total": 0,
+      "bytes_inserted_total": 0,
+      "result_len": 0,
+      "size_delta": 0
+    }
+  },
+  {
+    "input": {
+      "text": "abc",
+      "edits": [
+        {
+          "offset": 1,
+          "remove": 0,
+          "insert": "XY"
+        }
+      ]
+    },
+    "expected": {
+      "ok": true,
+      "error": "",
+      "text": "aXYbc",
+      "edits_applied": 1,
+      "bytes_removed_total": 0,
+      "bytes_inserted_total": 2,
+      "result_len": 5,
+      "size_delta": 2
+    }
+  },
+  {
+    "input": {
+      "text": "abcdef",
+      "edits": [
+        {
+          "offset": 2,
+          "remove": 3,
+          "insert": ""
+        }
+      ]
+    },
+    "expected": {
+      "ok": true,
+      "error": "",
+      "text": "abf",
+      "edits_applied": 1,
+      "bytes_removed_total": 3,
+      "bytes_inserted_total": 0,
+      "result_len": 3,
+      "size_delta": -3
+    }
+  },
+  {
+    "input": {
+      "text": "hello world",
+      "edits": [
+        {
+          "offset": 6,
+          "remove": 5,
+          "insert": "there"
+        }
+      ]
+    },
+    "expected": {
+      "ok": true,
+      "error": "",
+      "text": "hello there",
+      "edits_applied": 1,
+      "bytes_removed_total": 5,
+      "bytes_inserted_total": 5,
+      "result_len": 11,
+      "size_delta": 0
+    }
+  },
+  {
+    "input": {
+      "text": "abc",
+      "edits": [
+        {
+          "offset": 3,
+          "remove": 0,
+          "insert": "!"
+        }
+      ]
+    },
+    "expected": {
+      "ok": true,
+      "error": "",
+      "text": "abc!",
+      "edits_applied": 1,
+      "bytes_removed_total": 0,
+      "bytes_inserted_total": 1,
+      "result_len": 4,
+      "size_delta": 1
+    }
+  },
+  {
+    "input": {
+      "text": "abc",
+      "edits": []
+    },
+    "expected": {
+      "ok": true,
+      "error": "",
+      "text": "abc",
+      "edits_applied": 0,
+      "bytes_removed_total": 0,
+      "bytes_inserted_total": 0,
+      "result_len": 3,
+      "size_delta": 0
+    }
+  },
+  {
+    "input": {
+      "text": "abc",
+      "edits": [
+        {
+          "offset": 5,
+          "remove": 0,
+          "insert": "x"
+        }
+      ]
+    },
+    "expected": {
+      "ok": false,
+      "error": "invalid edit range",
+      "text": "",
+      "edits_applied": 0,
+      "bytes_removed_total": 0,
+      "bytes_inserted_total": 0,
+      "result_len": 0,
+      "size_delta": 0
+    }
+  },
+  {
+    "input": {
+      "text": "abc",
+      "edits": [
+        {
+          "offset": 1,
+          "remove": 5,
+          "insert": "x"
+        }
+      ]
+    },
+    "expected": {
+      "ok": false,
+      "error": "invalid edit range",
+      "text": "",
+      "edits_applied": 0,
+      "bytes_removed_total": 0,
+      "bytes_inserted_total": 0,
+      "result_len": 0,
+      "size_delta": 0
+    }
+  },
+  {
+    "input": {
+      "text": "",
+      "edits": [
+        {
+          "offset": 0,
+          "remove": 0,
+          "insert": "hi"
+        }
+      ]
+    },
+    "expected": {
+      "ok": true,
+      "error": "",
+      "text": "hi",
+      "edits_applied": 1,
+      "bytes_removed_total": 0,
+      "bytes_inserted_total": 2,
+      "result_len": 2,
+      "size_delta": 2
+    }
+  },
+  {
+    "input": {
+      "text": "héllo",
+      "edits": [
+        {
+          "offset": 1,
+          "remove": 2,
+          "insert": "e"
+        }
+      ]
+    },
+    "expected": {
+      "ok": true,
+      "error": "",
+      "text": "hello",
+      "edits_applied": 1,
+      "bytes_removed_total": 2,
+      "bytes_inserted_total": 1,
+      "result_len": 5,
+      "size_delta": -1
     }
   }
 ]

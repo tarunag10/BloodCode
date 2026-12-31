@@ -1,0 +1,212 @@
+[
+  {
+    "id": "single_replace_head",
+    "input": "{\"text\": \"alpha beta\", \"edits\": [{\"offset\": 0, \"remove\": 5, \"insert\": \"omega\"}]}",
+    "expected": {
+      "ok": true,
+      "error": "",
+      "text": "omega beta",
+      "edits_applied": 1,
+      "bytes_removed_total": 5,
+      "bytes_inserted_total": 5,
+      "result_len": 10,
+      "size_delta": 0
+    }
+  },
+  {
+    "id": "two_disjoint_edits",
+    "input": "{\"text\": \"0123456789\", \"edits\": [{\"offset\": 1, \"remove\": 2, \"insert\": \"AB\"}, {\"offset\": 6, \"remove\": 1, \"insert\": \"CDE\"}]}",
+    "expected": {
+      "ok": true,
+      "error": "",
+      "text": "0AB345CDE789",
+      "edits_applied": 2,
+      "bytes_removed_total": 3,
+      "bytes_inserted_total": 5,
+      "result_len": 12,
+      "size_delta": 2
+    }
+  },
+  {
+    "id": "pure_delete",
+    "input": "{\"text\": \"abcdefgh\", \"edits\": [{\"offset\": 0, \"remove\": 8, \"insert\": \"\"}]}",
+    "expected": {
+      "ok": true,
+      "error": "",
+      "text": "",
+      "edits_applied": 1,
+      "bytes_removed_total": 8,
+      "bytes_inserted_total": 0,
+      "result_len": 0,
+      "size_delta": -8
+    }
+  },
+  {
+    "id": "pure_insert_middle",
+    "input": "{\"text\": \"abcd\", \"edits\": [{\"offset\": 2, \"remove\": 0, \"insert\": \"--\"}]}",
+    "expected": {
+      "ok": true,
+      "error": "",
+      "text": "ab--cd",
+      "edits_applied": 1,
+      "bytes_removed_total": 0,
+      "bytes_inserted_total": 2,
+      "result_len": 6,
+      "size_delta": 2
+    }
+  },
+  {
+    "id": "append_suffix",
+    "input": "{\"text\": \"done\", \"edits\": [{\"offset\": 4, \"remove\": 0, \"insert\": \"!\"}]}",
+    "expected": {
+      "ok": true,
+      "error": "",
+      "text": "done!",
+      "edits_applied": 1,
+      "bytes_removed_total": 0,
+      "bytes_inserted_total": 1,
+      "result_len": 5,
+      "size_delta": 1
+    }
+  },
+  {
+    "id": "no_edits_identity",
+    "input": "{\"text\": \"unchanged\", \"edits\": []}",
+    "expected": {
+      "ok": true,
+      "error": "",
+      "text": "unchanged",
+      "edits_applied": 0,
+      "bytes_removed_total": 0,
+      "bytes_inserted_total": 0,
+      "result_len": 9,
+      "size_delta": 0
+    }
+  },
+  {
+    "id": "replace_entire_text",
+    "input": "{\"text\": \"old\", \"edits\": [{\"offset\": 0, \"remove\": 3, \"insert\": \"brand new\"}]}",
+    "expected": {
+      "ok": true,
+      "error": "",
+      "text": "brand new",
+      "edits_applied": 1,
+      "bytes_removed_total": 3,
+      "bytes_inserted_total": 9,
+      "result_len": 9,
+      "size_delta": 6
+    }
+  },
+  {
+    "id": "utf8_boundary_violation",
+    "input": "{\"text\": \"héllo\", \"edits\": [{\"offset\": 2, \"remove\": 1, \"insert\": \"x\"}]}",
+    "expected": {
+      "ok": false,
+      "error": "invalid UTF-8 boundary",
+      "text": "",
+      "edits_applied": 0,
+      "bytes_removed_total": 0,
+      "bytes_inserted_total": 0,
+      "result_len": 0,
+      "size_delta": 0
+    }
+  },
+  {
+    "id": "overlapping_second_edit",
+    "input": "{\"text\": \"abcdef\", \"edits\": [{\"offset\": 2, \"remove\": 2, \"insert\": \"X\"}, {\"offset\": 3, \"remove\": 1, \"insert\": \"Y\"}]}",
+    "expected": {
+      "ok": false,
+      "error": "invalid edit range",
+      "text": "",
+      "edits_applied": 0,
+      "bytes_removed_total": 0,
+      "bytes_inserted_total": 0,
+      "result_len": 0,
+      "size_delta": 0
+    }
+  },
+  {
+    "id": "offset_past_eof",
+    "input": "{\"text\": \"abc\", \"edits\": [{\"offset\": 4, \"remove\": 0, \"insert\": \"z\"}]}",
+    "expected": {
+      "ok": false,
+      "error": "invalid edit range",
+      "text": "",
+      "edits_applied": 0,
+      "bytes_removed_total": 0,
+      "bytes_inserted_total": 0,
+      "result_len": 0,
+      "size_delta": 0
+    }
+  },
+  {
+    "id": "remove_past_eof",
+    "input": "{\"text\": \"abc\", \"edits\": [{\"offset\": 2, \"remove\": 2, \"insert\": \"z\"}]}",
+    "expected": {
+      "ok": false,
+      "error": "invalid edit range",
+      "text": "",
+      "edits_applied": 0,
+      "bytes_removed_total": 0,
+      "bytes_inserted_total": 0,
+      "result_len": 0,
+      "size_delta": 0
+    }
+  },
+  {
+    "id": "utf8_multibyte_replace",
+    "input": "{\"text\": \"aébc\", \"edits\": [{\"offset\": 1, \"remove\": 2, \"insert\": \"e\"}]}",
+    "expected": {
+      "ok": true,
+      "error": "",
+      "text": "aebc",
+      "edits_applied": 1,
+      "bytes_removed_total": 2,
+      "bytes_inserted_total": 1,
+      "result_len": 4,
+      "size_delta": -1
+    }
+  },
+  {
+    "id": "empty_text_insert",
+    "input": "{\"text\": \"\", \"edits\": [{\"offset\": 0, \"remove\": 0, \"insert\": \"start\"}]}",
+    "expected": {
+      "ok": true,
+      "error": "",
+      "text": "start",
+      "edits_applied": 1,
+      "bytes_removed_total": 0,
+      "bytes_inserted_total": 5,
+      "result_len": 5,
+      "size_delta": 5
+    }
+  },
+  {
+    "id": "adjacent_edits_same_point",
+    "input": "{\"text\": \"abcdef\", \"edits\": [{\"offset\": 0, \"remove\": 2, \"insert\": \"A\"}, {\"offset\": 2, \"remove\": 2, \"insert\": \"B\"}]}",
+    "expected": {
+      "ok": true,
+      "error": "",
+      "text": "ABef",
+      "edits_applied": 2,
+      "bytes_removed_total": 4,
+      "bytes_inserted_total": 2,
+      "result_len": 4,
+      "size_delta": -2
+    }
+  },
+  {
+    "id": "zero_length_noop",
+    "input": "{\"text\": \"same\", \"edits\": [{\"offset\": 1, \"remove\": 0, \"insert\": \"\"}, {\"offset\": 3, \"remove\": 0, \"insert\": \"\"}]}",
+    "expected": {
+      "ok": true,
+      "error": "",
+      "text": "same",
+      "edits_applied": 2,
+      "bytes_removed_total": 0,
+      "bytes_inserted_total": 0,
+      "result_len": 4,
+      "size_delta": 0
+    }
+  }
+]
