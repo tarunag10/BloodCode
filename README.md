@@ -295,9 +295,10 @@ tests/corpus/        bundled sample corpus (7 files) used by tests and `--root` 
 docs/ARCHITECTURE.md deep design notes
 ```
 
-Measured line counts (`wc -l`): lex 440, trigram 482, symbols 590, graph 557, query 278,
+Measured line counts (`wc -l`): lex 440, trigram 482, symbols 612, graph 557, query 278,
 index 865, fsio 258, main 429, server 383, web_ui 285, engine_tests 196, server_tests 180,
-bench.py 357, baseline.py 120, ARCHITECTURE.md 118 — 5,577 lines total (incl. headers).
+bench.py 357, baseline.py 120, ARCHITECTURE.md 118, package.blood 17 — 5,577 lines of code and
+docs, plus this README (304 lines).
 
 ## License
 
