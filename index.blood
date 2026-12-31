@@ -104,7 +104,7 @@ pub fn IndexBuilder.finish(move b: IndexBuilder) -> CodeIndex {
         fsyms: b.fsyms,
         edges,
         trigrams,
-        root: "".clone(),
+        root: "",
         index_bytes: 0u64,
         index_ns: 0u64,
     }
@@ -122,7 +122,7 @@ pub struct CodeIndex {
 
 pub fn CodeIndex.new() -> CodeIndex {
     CodeIndex {
-        root: "".clone(),
+        root: "",
         files: Vec.new<FileMeta>(),
         fsyms: Vec.new<FileSymbols>(),
         edges: Vec.new<Edge>(),
@@ -454,7 +454,7 @@ pub fn CodeIndex.search_loaded(ix: CodeIndex, loaded: [LoadedFile], q: Query, li
         files_scanned: loaded.len(),
         candidates: loaded.len(),
         total_hits: 0u64,
-        error: "".clone(),
+        error: "",
     }
     let rxs: Vec<Rx> = Vec.new<Rx>()
     for c in q.clauses {
@@ -472,7 +472,7 @@ pub fn CodeIndex.search_loaded(ix: CodeIndex, loaded: [LoadedFile], q: Query, li
         if c.kind == "term" || c.kind == "phrase" {
             needles.push((c.value.clone(), lower_ascii(c.value)))
         } else {
-            needles.push(("".clone(), "".clone()))
+            needles.push(("", ""))
         }
     }
     let mut_hits: Vec<Hit> = Vec.with_capacity<Hit>(64u64)
@@ -536,7 +536,7 @@ pub fn CodeIndex.search_loaded(ix: CodeIndex, loaded: [LoadedFile], q: Query, li
         if !keep { continue }
         if mut_sym_count == 0u64 && mut_content_count == 0u64 {
             if !mut_li_built { mut_li = LineIndex.build(lf.text); mut_li_built = true }
-            mut_hits.push(line_hit(path, lang, lf.text, mut_li, 0u64, "text".clone(), 5i64, segments))
+            mut_hits.push(line_hit(path, lang, lf.text, mut_li, 0u64, "text", 5i64, segments))
             continue
         }
         if mut_sym_count > 0u64 {
@@ -555,7 +555,7 @@ pub fn CodeIndex.search_loaded(ix: CodeIndex, loaded: [LoadedFile], q: Query, li
                     let score: i64 = if s.name == c.value { 100i64 } else if s.container == c.value { 80i64 } else { 70i64 }
                     mut_hits.push(Hit {
                         path: path.clone(), lang: lang.clone(), line: line0 + 1u64, col: rel + 1u64,
-                        text: line_text, kind: "symbol".clone(), score, segments,
+                        text: line_text, kind: "symbol", score, segments,
                     })
                 }
             }
@@ -572,7 +572,7 @@ pub fn CodeIndex.search_loaded(ix: CodeIndex, loaded: [LoadedFile], q: Query, li
                     if cand_offs.len() > 0u64 {
                         if !mut_li_built { mut_li = LineIndex.build(lf.text); mut_li_built = true }
                         for off in cand_offs {
-                            mut_hits.push(line_hit(path.clone(), lang.clone(), lf.text, mut_li, off, "text".clone(), 10i64, segments))
+                            mut_hits.push(line_hit(path.clone(), lang.clone(), lf.text, mut_li, off, "text", 10i64, segments))
                         }
                     }
                 } else if c.kind == "ref" {
@@ -580,7 +580,7 @@ pub fn CodeIndex.search_loaded(ix: CodeIndex, loaded: [LoadedFile], q: Query, li
                     if offs.len() > 0u64 {
                         if !mut_li_built { mut_li = LineIndex.build(lf.text); mut_li_built = true }
                         for off in offs {
-                            mut_hits.push(line_hit(path.clone(), lang.clone(), lf.text, mut_li, off, "text".clone(), 20i64, segments))
+                            mut_hits.push(line_hit(path.clone(), lang.clone(), lf.text, mut_li, off, "text", 20i64, segments))
                         }
                     }
                 } else if c.kind == "re" {
@@ -592,7 +592,7 @@ pub fn CodeIndex.search_loaded(ix: CodeIndex, loaded: [LoadedFile], q: Query, li
                         match rx_find_at(rx, lf.text, mut_from) {
                             .Some(span) => {
                                 if !mut_li_built { mut_li = LineIndex.build(lf.text); mut_li_built = true }
-                                mut_hits.push(line_hit(path.clone(), lang.clone(), lf.text, mut_li, span.0, "text".clone(), 15i64, segments))
+                                mut_hits.push(line_hit(path.clone(), lang.clone(), lf.text, mut_li, span.0, "text", 15i64, segments))
                                 mut_from = if span.1 > span.0 { span.1 } else { span.1 + 1u64 }
                             }
                             .None => {
@@ -634,7 +634,7 @@ pub fn CodeIndex.search_loaded(ix: CodeIndex, loaded: [LoadedFile], q: Query, li
             })
         }
     }
-    SearchResult { hits: out, files_scanned: loaded.len(), candidates: loaded.len(), total_hits: mut_total, error: "".clone() }
+    SearchResult { hits: out, files_scanned: loaded.len(), candidates: loaded.len(), total_hits: mut_total, error: "" }
 }
 
 priv fn first_token(s: str) -> str {
@@ -650,7 +650,7 @@ pub fn CodeIndex.search_texts(ix: CodeIndex, texts: [str], q: Query, limit: u64)
     for id in cands {
         let idx0: u64 = id.to_u64()
         let text: str = if idx0 < texts.len() { texts[idx0].clone() } else { "" }
-        loaded.push(LoadedFile { file: id, text, lowered: "".clone() })
+        loaded.push(LoadedFile { file: id, text, lowered: "" })
     }
     let mut_res: SearchResult = ix.search_loaded(loaded.view_of(), q, limit)
     mut_res.candidates = cands.len()

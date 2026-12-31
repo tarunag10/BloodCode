@@ -85,7 +85,7 @@ priv fn cmd_search(args: Vec<str>) -> u8 needs { std.sys.Host } {
     let limit: u64 = parse_u64_or(flag_value(args.clone(), "--limit", "${DEFAULT_LIMIT}"), DEFAULT_LIMIT)
     let ix: CodeIndex = load_or_use(data_path.clone(), root.clone())
     if ix.files.len() == 0u64 { return print_json_error("empty index (run `bloodcode index <root> --data ${data_path}`)") }
-    let q: Query = parse_query(q_raw.clone())
+    let q: Query = parse_query(q_raw)
     if Query.is_empty(q) { return print_json_error("empty query") }
     let t0: u64 = std.perf.now_ns()
     let res: SearchResult = run_search(ix, q, limit)

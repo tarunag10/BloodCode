@@ -70,10 +70,10 @@ pub fn extract_imports(text: str, lang: u8) -> Vec<ImportRef> {
             let t: str = trim(std.text.trim_start(line))
             if word_after(t, "namespace") is .Some(rest) {
                 let spec: str = name_prefix(rest)
-                if spec.len() > 0 { out.push(ImportRef { spec, kind: "namespace".clone() }) }
+                if spec.len() > 0 { out.push(ImportRef { spec, kind: "namespace" }) }
             } else if word_after(t, "use") is .Some(rest) {
                 let spec: str = name_prefix(rest)
-                if spec.len() > 0 { out.push(ImportRef { spec, kind: "use".clone() }) }
+                if spec.len() > 0 { out.push(ImportRef { spec, kind: "use" }) }
             }
         }
         return out
@@ -86,11 +86,11 @@ pub fn extract_imports(text: str, lang: u8) -> Vec<ImportRef> {
                 // `mod foo;` is an external module; `mod foo { .. }` is inline
                 if std.text.ends_with(rest, ";") {
                     let spec: str = name_prefix(rest)
-                    if spec.len() > 0 { out.push(ImportRef { spec, kind: "mod".clone() }) }
+                    if spec.len() > 0 { out.push(ImportRef { spec, kind: "mod" }) }
                 }
             } else if word_after(u, "use") is .Some(rest) {
                 let spec: str = rust_use_prefix(rest)
-                if spec.len() > 0 { out.push(ImportRef { spec, kind: "use".clone() }) }
+                if spec.len() > 0 { out.push(ImportRef { spec, kind: "use" }) }
             }
         }
         return out
@@ -100,7 +100,7 @@ pub fn extract_imports(text: str, lang: u8) -> Vec<ImportRef> {
             let t: str = trim(std.text.trim_start(line))
             if word_after(t, "from") is .Some(rest) {
                 let spec: str = py_from_spec(rest)
-                if spec.len() > 0 { out.push(ImportRef { spec, kind: "from".clone() }) }
+                if spec.len() > 0 { out.push(ImportRef { spec, kind: "from" }) }
             } else if word_after(t, "import") is .Some(rest) {
                 // comma separated modules
                 let mut_i: u64 = 0
@@ -111,7 +111,7 @@ pub fn extract_imports(text: str, lang: u8) -> Vec<ImportRef> {
                     if b == 44u8 {
                         let part: str = trim(std.text.from_utf8_lossy(cur.view_of()))
                         let spec: str = name_prefix(part)
-                        if spec.len() > 0 { out.push(ImportRef { spec, kind: "import".clone() }) }
+                        if spec.len() > 0 { out.push(ImportRef { spec, kind: "import" }) }
                         cur.clear()
                     } else if b != 32u8 {
                         cur.push(b)
@@ -135,14 +135,14 @@ pub fn extract_imports(text: str, lang: u8) -> Vec<ImportRef> {
                     .None
                 }
                 if spec is .Some(sp) {
-                    if sp.len() > 0 { out.push(ImportRef { spec: sp, kind: "import".clone() }) }
+                    if sp.len() > 0 { out.push(ImportRef { spec: sp, kind: "import" }) }
                 }
             }
             // require("...")
             let at: u64 = try { std.text.find(t, "require(")? } catch { std.NotFound { .. } => t.len() + 1u64 }
             if at <= t.len() {
                 if quoted_in(t, at + 8u64) is .Some(sp) {
-                    if sp.len() > 0 { out.push(ImportRef { spec: sp, kind: "require".clone() }) }
+                    if sp.len() > 0 { out.push(ImportRef { spec: sp, kind: "require" }) }
                 }
             }
         }
@@ -153,14 +153,14 @@ pub fn extract_imports(text: str, lang: u8) -> Vec<ImportRef> {
             let t: str = trim(std.text.trim_start(line))
             if t.starts_with("#include") {
                 if quoted_in(t, 8u64) is .Some(sp) {
-                    if sp.len() > 0 { out.push(ImportRef { spec: sp, kind: "include".clone() }) }
+                    if sp.len() > 0 { out.push(ImportRef { spec: sp, kind: "include" }) }
                 } else {
                     // angle include <foo/bar.h>
                     let at: u64 = try { std.text.find(t, "<")? } catch { std.NotFound { .. } => t.len() + 1u64 }
                     if at <= t.len() {
                         let gt: u64 = try { std.text.find(t, ">")? } catch { std.NotFound { .. } => at }
                         if gt > at + 1u64 {
-                            out.push(ImportRef { spec: slice_str(t, at + 1u64, gt), kind: "include".clone() })
+                            out.push(ImportRef { spec: slice_str(t, at + 1u64, gt), kind: "include" })
                         }
                     }
                 }
@@ -173,7 +173,7 @@ pub fn extract_imports(text: str, lang: u8) -> Vec<ImportRef> {
             let t: str = trim(std.text.trim_start(line))
             if t.starts_with("import ") || t.starts_with("\"") || t.starts_with("import (") {
                 if quoted_in(t, 0u64) is .Some(sp) {
-                    if sp.len() > 0 { out.push(ImportRef { spec: sp, kind: "import".clone() }) }
+                    if sp.len() > 0 { out.push(ImportRef { spec: sp, kind: "import" }) }
                 }
             }
         }

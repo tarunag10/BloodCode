@@ -7,7 +7,7 @@ fn body_text(res: http.Response) -> str {
 }
 
 test "serves the dark search UI at /" {
-    provide { std.sys.SystemFs, App("".clone(), TEST_ROOT.clone()) } {
+    provide { std.sys.SystemFs, App("", TEST_ROOT.clone()) } {
         let res: http.Response = http.call(.Get, "/")
         assert res.status == 200u16
         assert res.content_type.starts_with("text/html")
@@ -23,7 +23,7 @@ test "serves the dark search UI at /" {
 }
 
 test "health and stats describe the seeded corpus" {
-    provide { std.sys.SystemFs, App("".clone(), TEST_ROOT.clone()) } {
+    provide { std.sys.SystemFs, App("", TEST_ROOT.clone()) } {
         let h: http.Response = http.call(.Get, "/api/health")
         assert h.status == 200u16
         let ht: str = body_text(h)
@@ -42,7 +42,7 @@ test "health and stats describe the seeded corpus" {
 }
 
 test "search returns grouped hits with line, column and kind" {
-    provide { std.sys.SystemFs, App("".clone(), TEST_ROOT.clone()) } {
+    provide { std.sys.SystemFs, App("", TEST_ROOT.clone()) } {
         let r: http.Response = http.call(.Get, "/api/search?q=index_doc&limit=50")
         assert r.status == 200u16
         let t: str = body_text(r)
@@ -79,7 +79,7 @@ test "search returns grouped hits with line, column and kind" {
 }
 
 test "search rejects missing and invalid queries" {
-    provide { std.sys.SystemFs, App("".clone(), TEST_ROOT.clone()) } {
+    provide { std.sys.SystemFs, App("", TEST_ROOT.clone()) } {
         let missing: http.Response = http.call(.Get, "/api/search")
         assert missing.status == 400u16
         let bad: http.Response = http.call(.Get, "/api/search?q=re%3A%28unclosed")
@@ -91,7 +91,7 @@ test "search rejects missing and invalid queries" {
 }
 
 test "file preview stays under the root and rejects escapes" {
-    provide { std.sys.SystemFs, App("".clone(), TEST_ROOT.clone()) } {
+    provide { std.sys.SystemFs, App("", TEST_ROOT.clone()) } {
         let ok: http.Response = http.call(.Get, "/api/file?path=src/engine.blood&line=7")
         assert ok.status == 200u16
         let ot: str = body_text(ok)
@@ -118,7 +118,7 @@ test "file preview stays under the root and rejects escapes" {
 }
 
 test "symbols outline and definitions over HTTP" {
-    provide { std.sys.SystemFs, App("".clone(), TEST_ROOT.clone()) } {
+    provide { std.sys.SystemFs, App("", TEST_ROOT.clone()) } {
         let out: http.Response = http.call(.Get, "/api/symbols?path=src/engine.blood")
         assert out.status == 200u16
         let ot: str = body_text(out)
@@ -143,7 +143,7 @@ test "symbols outline and definitions over HTTP" {
 }
 
 test "graph reports imports and importers" {
-    provide { std.sys.SystemFs, App("".clone(), TEST_ROOT.clone()) } {
+    provide { std.sys.SystemFs, App("", TEST_ROOT.clone()) } {
         let g: http.Response = http.call(.Get, "/api/graph?path=src/main.blood")
         assert g.status == 200u16
         let gt: str = body_text(g)
@@ -160,7 +160,7 @@ test "graph reports imports and importers" {
 }
 
 test "reindex rebuilds the shared index and unknown routes 404" {
-    provide { std.sys.SystemFs, App("".clone(), TEST_ROOT.clone()) } {
+    provide { std.sys.SystemFs, App("", TEST_ROOT.clone()) } {
         let r: http.Response = http.call(.Post, "/api/reindex", "content-type: application/json\r\n", "{}")
         assert r.status == 200u16
         let rt: str = body_text(r)

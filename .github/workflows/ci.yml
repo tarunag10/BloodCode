@@ -20,7 +20,8 @@ jobs:
       - run: blood --version && clang --version
       - run: blood pkg lock && blood pkg fetch
       - run: blood check
-      - run: blood test --engine vm
+      - run: blood lint
+      - run: blood test
       - run: blood test --engine native
       - run: blood build bloodcode.main -o bloodcode
       - run: ./bloodcode index tests/corpus --data /tmp/bloodcode.bcidx
