@@ -127,6 +127,19 @@ priv fn quoted_name(s: str, from: u64) -> str {
     slice_str(s, start, i)
 }
 
+/// Dotted name at/after `from` (Blood qualified functions like `std.text.byte`); stops at `:`.
+priv fn dotted_name_after(s: str, from: u64) -> str {
+    let i: u64 = skip_spaces(s, from)
+    if i >= s.len() || !is_ident_start(std.text.byte(s, i)) { return "" }
+    let start: u64 = i
+    while i < s.len() {
+        let b: u8 = std.text.byte(s, i)
+        if !(is_ident_byte(b) || b == 46u8) { break }
+        i += 1
+    }
+    slice_str(s, start, i)
+}
+
 priv fn first_ident_after(s: str, from: u64) -> str {
     let i: u64 = skip_spaces(s, from)
     if i >= s.len() || !is_ident_start(std.text.byte(s, i)) { return "" }
@@ -152,35 +165,35 @@ priv fn detect_blood(line: str) -> Option<LineSym> {
         if close + 1 < s.len() { s = std.text.trim_start(slice_str(s, close + 1, s.len())) }
     }
     if at_word(s, 0u64, "fn") is .Some(after) {
-        let name: str = first_ident_after(s, after)
+        let name: str = dotted_name_after(s, after)
         if name.len() > 0 { return .Some(LineSym { name, kind: "fn", container_kind: "" }) }
     }
     if at_word(s, 0u64, "struct") is .Some(after) {
-        let name: str = first_ident_after(s, after)
+        let name: str = dotted_name_after(s, after)
         if name.len() > 0 { return .Some(LineSym { name, kind: "struct", container_kind: "struct" }) }
     }
     if at_word(s, 0u64, "enum") is .Some(after) {
-        let name: str = first_ident_after(s, after)
+        let name: str = dotted_name_after(s, after)
         if name.len() > 0 { return .Some(LineSym { name, kind: "enum", container_kind: "enum" }) }
     }
     if at_word(s, 0u64, "trait") is .Some(after) {
-        let name: str = first_ident_after(s, after)
+        let name: str = dotted_name_after(s, after)
         if name.len() > 0 { return .Some(LineSym { name, kind: "trait", container_kind: "trait" }) }
     }
     if at_word(s, 0u64, "service") is .Some(after) {
-        let name: str = first_ident_after(s, after)
+        let name: str = dotted_name_after(s, after)
         if name.len() > 0 { return .Some(LineSym { name, kind: "service", container_kind: "service" }) }
     }
     if at_word(s, 0u64, "layer") is .Some(after) {
-        let name: str = first_ident_after(s, after)
+        let name: str = dotted_name_after(s, after)
         if name.len() > 0 { return .Some(LineSym { name, kind: "layer", container_kind: "layer" }) }
     }
     if at_word(s, 0u64, "const") is .Some(after) {
-        let name: str = first_ident_after(s, after)
+        let name: str = dotted_name_after(s, after)
         if name.len() > 0 { return .Some(LineSym { name, kind: "const", container_kind: "" }) }
     }
     if at_word(s, 0u64, "type") is .Some(after) {
-        let name: str = first_ident_after(s, after)
+        let name: str = dotted_name_after(s, after)
         if name.len() > 0 { return .Some(LineSym { name, kind: "type", container_kind: "" }) }
     }
     if at_word(s, 0u64, "impl") is .Some(after) {
@@ -587,4 +600,13 @@ test "c, markdown and toml symbols" {
     let ts: Vec<Symbol> = extract_symbols(toml_src, LANG_TOML)
     assert ts.len() == 2u64
     assert ts[0].name == "package"
+}
+
+test "blood qualified names keep their dotted path" {
+    let text: str = "namespace std;\npub fn std.text.byte(s: str, i: u64) -> u8 = @intrinsic(\"str_byte\");\npub const MAX_LEN: u64 = 10\n"
+    let syms: Vec<Symbol> = extract_symbols(text, LANG_BLOOD)
+    assert syms.len() == 3u64
+    assert syms[0].name == "std" && syms[0].kind == "namespace"
+    assert syms[1].name == "std.text.byte" && syms[1].kind == "fn"
+    assert syms[2].name == "MAX_LEN" && syms[2].kind == "const"
 }

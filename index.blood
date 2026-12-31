@@ -25,6 +25,8 @@ pub struct SymbolDef {
 pub struct LoadedFile {
     pub file: u32,
     pub text: str,
+    /// Optional precomputed lowercase projection (empty lets the engine build it lazily).
+    pub lowered: str,
 }
 
 pub struct Hit {
@@ -443,8 +445,10 @@ priv fn line_hit(path: str, lang: str, text: str, li: LineIndex, off: u64, kind:
     }
 }
 
-/// Evaluates a parsed query over files already loaded from disk/caller. Pure.
-pub fn CodeIndex.search_loaded(ix: CodeIndex, loaded: Vec<LoadedFile>, q: Query, limit: u64) -> SearchResult {
+/// Evaluates a parsed query over files already loaded from disk/caller. Pure. Hot path notes:
+/// lowercased text and line index are built once per candidate file; needle scan is a manual
+/// indexOf loop; hits are deduplicated and ranked after a partial selection when the limit is small.
+pub fn CodeIndex.search_loaded(ix: CodeIndex, loaded: [LoadedFile], q: Query, limit: u64) -> SearchResult {
     let result: SearchResult = SearchResult {
         hits: Vec.new<Hit>(),
         files_scanned: loaded.len(),
@@ -452,7 +456,6 @@ pub fn CodeIndex.search_loaded(ix: CodeIndex, loaded: Vec<LoadedFile>, q: Query,
         total_hits: 0u64,
         error: "".clone(),
     }
-    // compile regex clauses once; invalid pattern is a query error
     let rxs: Vec<Rx> = Vec.new<Rx>()
     for c in q.clauses {
         if c.kind == "re" && !c.negated {
@@ -464,7 +467,15 @@ pub fn CodeIndex.search_loaded(ix: CodeIndex, loaded: Vec<LoadedFile>, q: Query,
             rxs.push(rx)
         }
     }
-    let mut_hits: Vec<Hit> = Vec.new<Hit>()
+    let needles: Vec<(str, str)> = Vec.with_capacity<(str, str)>(q.clauses.len())
+    for c in q.clauses {
+        if c.kind == "term" || c.kind == "phrase" {
+            needles.push((c.value.clone(), lower_ascii(c.value)))
+        } else {
+            needles.push(("".clone(), "".clone()))
+        }
+    }
+    let mut_hits: Vec<Hit> = Vec.with_capacity<Hit>(64u64)
     for lf in loaded {
         let file_id: u32 = lf.file
         if file_id.to_u64() >= ix.files.len() { continue }
@@ -472,21 +483,31 @@ pub fn CodeIndex.search_loaded(ix: CodeIndex, loaded: Vec<LoadedFile>, q: Query,
         let path: str = ix.files[file_id.to_u64()].path.clone()
         let lang: str = lang_name(ix.files[file_id.to_u64()].lang)
         let segments: u64 = count_segments(path)
-        let li: LineIndex = LineIndex.build(lf.text)
-        let ltext: str = lower_ascii(lf.text)
-        // evaluate all clauses; positive ones must hold, negated ones must not
+        let mut_li: LineIndex = LineIndex { starts: Vec.new<u64>() }
+        let mut_li_built: bool = false
+        let mut_lowered: str = lf.lowered.clone()
+        let mut_has_lowered: bool = mut_lowered.len() > 0u64
         let keep: bool = true
         let mut_rei: u64 = 0
         let mut_sym_count: u64 = 0
         let mut_content_count: u64 = 0
-        for c in q.clauses {
+        let mut_ci: u64 = 0
+        while mut_ci < q.clauses.len() {
+            let c: Clause = q.clauses[mut_ci]
             if c.kind == "re" && !c.negated {
                 let rx: Rx = rxs[mut_rei]
                 mut_rei += 1u64
                 if !rx_is_match(rx, lf.text) { keep = false; break }
                 mut_content_count += 1u64
             } else if c.kind == "term" || c.kind == "phrase" {
-                let hit: bool = std.text.contains(ltext, lower_ascii(c.value))
+                let raw: str = needles[mut_ci].0.clone()
+                let low: str = needles[mut_ci].1.clone()
+                let hit: bool = if std.text.contains(lf.text, raw) {
+                    true
+                } else {
+                    if !mut_has_lowered { mut_lowered = lower_ascii(lf.text); mut_has_lowered = true }
+                    std.text.contains(mut_lowered, low)
+                }
                 if c.negated {
                     if hit { keep = false; break }
                 } else {
@@ -510,70 +531,78 @@ pub fn CodeIndex.search_loaded(ix: CodeIndex, loaded: Vec<LoadedFile>, q: Query,
                     mut_sym_count += 1u64
                 }
             }
+            mut_ci += 1u64
         }
         if !keep { continue }
         if mut_sym_count == 0u64 && mut_content_count == 0u64 {
-            mut_hits.push(line_hit(path, lang, lf.text, li, 0u64, "text".clone(), 5i64, segments))
+            if !mut_li_built { mut_li = LineIndex.build(lf.text); mut_li_built = true }
+            mut_hits.push(line_hit(path, lang, lf.text, mut_li, 0u64, "text".clone(), 5i64, segments))
             continue
         }
-        // symbol hits
         if mut_sym_count > 0u64 {
+            if !mut_li_built { mut_li = LineIndex.build(lf.text); mut_li_built = true }
             for c in q.clauses {
                 if (c.kind != "sym" && c.kind != "def") || c.negated { continue }
                 for s in ix.fsyms[file_id.to_u64()].syms {
                     if !symbol_matches(s, c.value) { continue }
-                    let line0: u64 = if s.line < li.starts.len() { s.line } else { li.starts.len() - 1u64 }
-                    let line_text: str = li.line_text(lf.text, line0)
-                    let line_start: u64 = li.starts[line0]
+                    let line0: u64 = if s.line < mut_li.starts.len() { s.line } else { mut_li.starts.len() - 1u64 }
+                    let line_text: str = mut_li.line_text(lf.text.clone(), line0)
                     let probe: str = lower_ascii(first_token(s.name))
                     let rel: u64 = if probe.len() > 0 {
-                        let found: Option<u64> = try { .Some(std.text.find(lower_ascii(line_text), probe)?) } catch { std.NotFound { .. } => .None }
+                        let found: Option<u64> = try { .Some(std.text.find(lower_ascii(line_text.clone()), probe)?) } catch { std.NotFound { .. } => .None }
                         found ?? 0u64
                     } else { 0u64 }
                     let score: i64 = if s.name == c.value { 100i64 } else if s.container == c.value { 80i64 } else { 70i64 }
                     mut_hits.push(Hit {
-                        path: path.clone(),
-                        lang: lang.clone(),
-                        line: line0 + 1u64,
-                        col: rel + 1u64,
-                        text: line_text,
-                        kind: "symbol".clone(),
-                        score,
-                        segments,
+                        path: path.clone(), lang: lang.clone(), line: line0 + 1u64, col: rel + 1u64,
+                        text: line_text, kind: "symbol".clone(), score, segments,
                     })
                 }
             }
         }
-        // content hits
         let mut_rei2: u64 = 0
-        for c in q.clauses {
-            if c.negated { continue }
-            if c.kind == "term" || c.kind == "phrase" {
-                let needle: str = lower_ascii(c.value)
-                for off in literal_occurrences(ltext, needle) {
-                    mut_hits.push(line_hit(path.clone(), lang.clone(), lf.text, li, off, "text".clone(), 10i64, segments))
-                }
-            } else if c.kind == "ref" {
-                for off in ident_occurrences(lf.text, c.value) {
-                    mut_hits.push(line_hit(path.clone(), lang.clone(), lf.text, li, off, "text".clone(), 20i64, segments))
-                }
-            } else if c.kind == "re" {
-                let rx: Rx = rxs[mut_rei2]
-                mut_rei2 += 1u64
-                let mut_from: u64 = 0
-                let mut_more: bool = true
-                while mut_more && mut_from <= lf.text.len() {
-                    match rx_find_at(rx, lf.text, mut_from) {
-                        .Some(span) => {
-                            mut_hits.push(line_hit(path.clone(), lang.clone(), lf.text, li, span.0, "text".clone(), 15i64, segments))
-                            mut_from = if span.1 > span.0 { span.1 } else { span.1 + 1u64 }
+        mut_ci = 0u64
+        while mut_ci < q.clauses.len() {
+            let c: Clause = q.clauses[mut_ci]
+            if !c.negated {
+                if c.kind == "term" || c.kind == "phrase" {
+                    let low: str = needles[mut_ci].1.clone()
+                    if !mut_has_lowered { mut_lowered = lower_ascii(lf.text); mut_has_lowered = true }
+                    let cand_offs: Vec<u64> = literal_occurrences(mut_lowered, low)
+                    if cand_offs.len() > 0u64 {
+                        if !mut_li_built { mut_li = LineIndex.build(lf.text); mut_li_built = true }
+                        for off in cand_offs {
+                            mut_hits.push(line_hit(path.clone(), lang.clone(), lf.text, mut_li, off, "text".clone(), 10i64, segments))
                         }
-                        .None => {
-                            mut_more = false
+                    }
+                } else if c.kind == "ref" {
+                    let offs: Vec<u64> = ident_occurrences(lf.text, c.value)
+                    if offs.len() > 0u64 {
+                        if !mut_li_built { mut_li = LineIndex.build(lf.text); mut_li_built = true }
+                        for off in offs {
+                            mut_hits.push(line_hit(path.clone(), lang.clone(), lf.text, mut_li, off, "text".clone(), 20i64, segments))
+                        }
+                    }
+                } else if c.kind == "re" {
+                    let rx: Rx = rxs[mut_rei2]
+                    mut_rei2 += 1u64
+                    let mut_from: u64 = 0
+                    let mut_more: bool = true
+                    while mut_more && mut_from <= lf.text.len() {
+                        match rx_find_at(rx, lf.text, mut_from) {
+                            .Some(span) => {
+                                if !mut_li_built { mut_li = LineIndex.build(lf.text); mut_li_built = true }
+                                mut_hits.push(line_hit(path.clone(), lang.clone(), lf.text, mut_li, span.0, "text".clone(), 15i64, segments))
+                                mut_from = if span.1 > span.0 { span.1 } else { span.1 + 1u64 }
+                            }
+                            .None => {
+                                mut_more = false
+                            }
                         }
                     }
                 }
             }
+            mut_ci += 1u64
         }
     }
     mut_hits.sort_by(|a: Hit, b: Hit| -> std.Ordering {
@@ -621,9 +650,9 @@ pub fn CodeIndex.search_texts(ix: CodeIndex, texts: [str], q: Query, limit: u64)
     for id in cands {
         let idx0: u64 = id.to_u64()
         let text: str = if idx0 < texts.len() { texts[idx0].clone() } else { "" }
-        loaded.push(LoadedFile { file: id, text })
+        loaded.push(LoadedFile { file: id, text, lowered: "".clone() })
     }
-    let mut_res: SearchResult = ix.search_loaded(loaded, q, limit)
+    let mut_res: SearchResult = ix.search_loaded(loaded.view_of(), q, limit)
     mut_res.candidates = cands.len()
     mut_res
 }

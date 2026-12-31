@@ -129,6 +129,8 @@ pub struct TrigramBuilder {
     heads: Vec<u32>,
     node_file: Vec<u32>,
     node_next: Vec<u32>,
+    /// 2^24-bit per-file dedupe bitset (2 MiB), cleared for the touched keys after each file.
+    bits: Vec<u32>,
     count: u64,
 }
 
@@ -145,11 +147,18 @@ priv fn TrigramBuilder.init(cap: u64) -> TrigramBuilder {
         heads.push(0u32)
         i += 1
     }
+    let bits: Vec<u32> = Vec.with_capacity<u32>(524288u64)
+    let bi: u64 = 0
+    while bi < 524288u64 {
+        bits.push(0u32)
+        bi += 1
+    }
     TrigramBuilder {
         keys,
         heads,
         node_file: Vec.with_capacity<u32>(4096),
         node_next: Vec.with_capacity<u32>(4096),
+        bits,
         count: 0u64,
     }
 }
@@ -229,21 +238,28 @@ pub fn TrigramBuilder.add_text(mut b: TrigramBuilder, file_id: u32, text: str) {
     TrigramBuilder.add_bytes(mut b, file_id, lowered.view_of())
 }
 
-/// Adds trigrams of raw (already lowercased) bytes: dedupes per file, then inserts.
+/// Adds trigrams of raw (already lowercased) bytes. Dedupe is a 2^24-bit bitmap reset per file,
+/// so no per-file sort is needed and only distinct trigrams reach the hash table.
 pub fn TrigramBuilder.add_bytes(mut b: TrigramBuilder, file_id: u32, bytes: [u8]) {
     if bytes.len() < 3 {
         return
     }
-    let all: Vec<u32> = Vec.with_capacity<u32>(bytes.len() - 2u64)
+    let uniq: Vec<u32> = Vec.with_capacity<u32>(bytes.len() / 4u64 + 16u64)
     let i: u64 = 0
     while i + 2u64 < bytes.len() {
-        all.push(trigram_key(bytes[i], bytes[i + 1u64], bytes[i + 2u64]))
+        let k: u32 = trigram_key(bytes[i], bytes[i + 1u64], bytes[i + 2u64])
+        let word: u64 = (k >> 5u32).to_u64()
+        let bit: u32 = 1u32 << (k & 31u32)
+        if b.bits[word] & bit == 0u32 {
+            b.bits[word] = b.bits[word] | bit
+            uniq.push(k)
+        }
         i += 1
     }
-    all.sort_by(|x: u32, y: u32| -> std.Ordering { x.cmp(y) })
-    let uniq: Vec<u32> = Vec.with_capacity<u32>(all.len())
-    for k in all {
-        if uniq.len() == 0u64 || uniq[uniq.len() - 1u64] != k { uniq.push(k) }
+    for k in uniq {
+        let word: u64 = (k >> 5u32).to_u64()
+        let bit: u32 = 1u32 << (k & 31u32)
+        b.bits[word] = b.bits[word] ^ bit
     }
     TrigramBuilder.add_keys(mut b, file_id, uniq)
 }

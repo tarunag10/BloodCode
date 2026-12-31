@@ -214,11 +214,11 @@ pub fn run_search(ix: CodeIndex, q: Query, limit: u64) -> SearchResult needs { s
     for id in cands {
         let rel: str = ix.files[id.to_u64()].path.clone()
         match read_relative_text(ix.root.clone(), rel) {
-            .Some(text) => loaded.push(LoadedFile { file: id, text }),
+            .Some(text) => loaded.push(LoadedFile { file: id, text, lowered: "".clone() }),
             .None => (),
         }
     }
-    let mut_res: SearchResult = ix.search_loaded(loaded, q, limit)
+    let mut_res: SearchResult = ix.search_loaded(loaded.view_of(), q, limit)
     mut_res.candidates = cands.len()
     mut_res
 }
@@ -230,11 +230,11 @@ pub fn search_on_disk(root: str, ix: CodeIndex, q: Query, limit: u64) -> (Search
     let loaded: Vec<LoadedFile> = Vec.with_capacity<LoadedFile>(cands.len())
     for id in cands {
         match read_relative_text(root.clone(), ix.files[id.to_u64()].path.clone()) {
-            .Some(text) => loaded.push(LoadedFile { file: id, text }),
+            .Some(text) => loaded.push(LoadedFile { file: id, text, lowered: "".clone() }),
             .None => (),
         }
     }
-    let mut_res: SearchResult = ix.search_loaded(loaded, q, limit)
+    let mut_res: SearchResult = ix.search_loaded(loaded.view_of(), q, limit)
     mut_res.candidates = cands.len()
     (mut_res, cands.len())
 }

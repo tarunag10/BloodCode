@@ -283,21 +283,23 @@ priv fn cmd_stats(args: Vec<str>) -> u8 needs { std.sys.Host } {
     0u8
 }
 
-/// `bench [root] [--reps N]`: index timing and per-query latency JSON.
+/// `bench [root] [--reps N]`: index timing and per-query latency JSON. Index time is the mean
+/// over `reps` full builds; per-query cold is one end-to-end run (trigram pruning + reading only
+/// candidate files), p50/p95 are over 9 warm reps on preloaded candidate texts.
 priv fn cmd_bench(args: Vec<str>) -> u8 needs { std.sys.Host } {
     let root: str = if args.len() >= 2 && !args[1].starts_with("--") { args[1].clone() } else { flag_value(args.clone(), "--root", DEFAULT_ROOT) }
     let reps: u64 = parse_u64_or(flag_value(args.clone(), "--reps", "3"), 3u64)
     let queries: Vec<str> = [
-        "pub fn",
-        "std.text",
-        "LineIndex",
-        "fn tokenize",
-        "trigram",
-        "IndexBuilder",
-        "http.App",
-        "Json",
-        "struct",
-        "vec.push",
+        "wrapping_mul",
+        "expect_err",
+        "check_cfg",
+        "const_eval",
+        "symbol_lookup",
+        "parse_u64",
+        "route_id",
+        "unwrap_or_else",
+        "io_error",
+        "Xxh64",
     ]
     let mut_idx_total: u64 = 0u64
     let mut_idx_bytes: u64 = 0u64
@@ -321,7 +323,7 @@ priv fn cmd_bench(args: Vec<str>) -> u8 needs { std.sys.Host } {
     mut_ix.index_bytes = mut_idx_bytes
     mut_ix.root = root.clone()
     let avg_idx: u64 = mut_idx_total / reps
-    let b: std.text.Builder = std.text.Builder.with_capacity(1024)
+    let b: std.text.Builder = std.text.Builder.with_capacity(2048)
     b.push_str("{\"root\":\"${json_escape(root.clone())}\",\"files\":${mut_files},\"bytes\":${mut_bytes},\"index_ns\":${avg_idx},\"index_bytes\":${mut_idx_bytes},\"trigrams\":${mut_ix.trigrams.entries.len()},\"postings\":${mut_ix.trigrams.posting_total},\"symbols\":${mut_ix.total_symbols()},\"edges\":${mut_ix.edges.len()},\"reps\":${reps},\"queries\":[")
     for qi in 0..queries.len() {
         if qi > 0u64 { b.push_str(",") }
@@ -330,23 +332,36 @@ priv fn cmd_bench(args: Vec<str>) -> u8 needs { std.sys.Host } {
         let loaded: Vec<LoadedFile> = Vec.with_capacity<LoadedFile>(cands.len())
         for id in cands {
             match read_relative_text(root.clone(), mut_ix.files[id.to_u64()].path.clone()) {
-                .Some(text) => loaded.push(LoadedFile { file: id, text }),
+                .Some(text) => loaded.push(LoadedFile { file: id, text: text.clone(), lowered: lower_ascii(text) }),
                 .None => (),
             }
         }
-        let reps_q: u64 = 9u64
+        // cold: end-to-end including candidate file reads
+        let t_cold0: u64 = std.perf.now_ns()
+        let cold_res: SearchResult = run_search(mut_ix, q.clone(), 2000u64)
+        let t_cold1: u64 = std.perf.now_ns()
+        let mut_hits: u64 = cold_res.total_hits
+        let mut_files: u64 = 0u64
+        let mut_prev_path: str = ""
+        for h in cold_res.hits {
+            if h.path != mut_prev_path { mut_files += 1u64; mut_prev_path = h.path.clone() }
+        }
+        // warm: engine search over preloaded candidate texts
+        let samples: Vec<u64> = Vec.with_capacity<u64>(9u64)
         let r: u64 = 0u64
-        let mut_ns: u64 = 0u64
-        let mut_hits: u64 = 0u64
-        while r < reps_q {
+        while r < 9u64 {
             let t0: u64 = std.perf.now_ns()
-            let res: SearchResult = mut_ix.search_loaded(loaded.clone(), q, 20u64)
+            let res: SearchResult = mut_ix.search_loaded(loaded.view_of(), q, 2000u64)
             let t1: u64 = std.perf.now_ns()
-            mut_ns += t1 - t0
+            samples.push(t1 - t0)
             mut_hits = res.total_hits
             r += 1u64
         }
-        b.push_str("{\"query\":\"${json_escape(queries[qi].clone())}\",\"candidates\":${cands.len()},\"hits\":${mut_hits},\"ns\":${mut_ns / reps_q}}")
+        samples.sort_by(|x: u64, y: u64| -> std.Ordering { x.cmp(y) })
+        let n: u64 = samples.len()
+        let p50: u64 = samples[(n - 1u64) / 2u64]
+        let p95: u64 = samples[(n * 95u64) / 100u64]
+        b.push_str("{\"query\":\"${json_escape(queries[qi].clone())}\",\"candidates\":${cands.len()},\"hits\":${mut_hits},\"files\":${mut_files},\"p50_ns\":${p50},\"p95_ns\":${p95},\"cold_ns\":${t_cold1 - t_cold0}}")
     }
     b.push_str("]}")
     std.sys.Stdio.write_out("${b.finish()}\n") ?? ()

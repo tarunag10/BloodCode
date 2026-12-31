@@ -1,0 +1,343 @@
+{
+  "host": {
+    "platform": "Linux-6.8.0-163-generic-x86_64-with-glibc2.39",
+    "machine": "x86_64",
+    "cpu": "AMD EPYC Processor (with IBPB)",
+    "cores": 8,
+    "mem_gb": 23.5,
+    "python": "3.14.9",
+    "blood": "unknown",
+    "rg": "ripgrep 14.1.0",
+    "timestamp_utc": "2026-12-31T09:02:00+00:00"
+  },
+  "corpus": {
+    "source": [
+      "/home/tarun/work/blood/std",
+      "/home/tarun/work/blood/pkg",
+      "/home/tarun/work/blood/apps",
+      "/home/tarun/work/blood/compiler"
+    ],
+    "view": "/home/tarun/.hermes/cache/scratch/blood-bench-canonical",
+    "files": 6805,
+    "bytes": 241103408,
+    "skip_rules": "skip .git/node_modules/target/.blood/__pycache__, binary extensions, NUL in first 8 KiB, files > 2 MB"
+  },
+  "queries": [
+    "wrapping_mul",
+    "expect_err",
+    "check_cfg",
+    "const_eval",
+    "symbol_lookup",
+    "parse_u64",
+    "route_id",
+    "unwrap_or_else",
+    "io_error",
+    "Xxh64"
+  ],
+  "blood": {
+    "binary": "/home/tarun/work/blood-fleet/work/BloodCode/bloodcode",
+    "build_runs": 3,
+    "index_ns_median": 15647181251,
+    "index_bytes": 35974527,
+    "trigrams": 171697,
+    "postings": 20395940,
+    "symbols": 260620,
+    "edges": 1593,
+    "queries": [
+      {
+        "query": "wrapping_mul",
+        "files": 166,
+        "hits": 532,
+        "candidates": 328,
+        "p50_ns_median": 25672917,
+        "p95_ns_median": 35776611,
+        "cold_ns_median": 168054443
+      },
+      {
+        "query": "expect_err",
+        "files": 22,
+        "hits": 920,
+        "candidates": 526,
+        "p50_ns_median": 24668309,
+        "p95_ns_median": 26570682,
+        "cold_ns_median": 200237867
+      },
+      {
+        "query": "check_cfg",
+        "files": 10,
+        "hits": 97,
+        "candidates": 176,
+        "p50_ns_median": 9713034,
+        "p95_ns_median": 11324608,
+        "cold_ns_median": 64262195
+      },
+      {
+        "query": "const_eval",
+        "files": 3,
+        "hits": 3,
+        "candidates": 147,
+        "p50_ns_median": 5755757,
+        "p95_ns_median": 6346912,
+        "cold_ns_median": 42383191
+      },
+      {
+        "query": "symbol_lookup",
+        "files": 5,
+        "hits": 8,
+        "candidates": 117,
+        "p50_ns_median": 6790085,
+        "p95_ns_median": 7183976,
+        "cold_ns_median": 45425364
+      },
+      {
+        "query": "parse_u64",
+        "files": 183,
+        "hits": 640,
+        "candidates": 829,
+        "p50_ns_median": 47441288,
+        "p95_ns_median": 63564466,
+        "cold_ns_median": 267379239
+      },
+      {
+        "query": "route_id",
+        "files": 28,
+        "hits": 182,
+        "candidates": 1159,
+        "p50_ns_median": 43244314,
+        "p95_ns_median": 51402976,
+        "cold_ns_median": 434571150
+      },
+      {
+        "query": "unwrap_or_else",
+        "files": 6,
+        "hits": 24,
+        "candidates": 38,
+        "p50_ns_median": 3170536,
+        "p95_ns_median": 3576567,
+        "cold_ns_median": 19798718
+      },
+      {
+        "query": "io_error",
+        "files": 52,
+        "hits": 243,
+        "candidates": 212,
+        "p50_ns_median": 11044670,
+        "p95_ns_median": 15093820,
+        "cold_ns_median": 47320065
+      },
+      {
+        "query": "Xxh64",
+        "files": 46,
+        "hits": 423,
+        "candidates": 46,
+        "p50_ns_median": 4964785,
+        "p95_ns_median": 5282993,
+        "cold_ns_median": 11893613
+      }
+    ]
+  },
+  "rg": {
+    "cmd": "/usr/bin/rg -l -i -F -a --no-ignore --no-messages <query> .",
+    "note": "no persistent index; each query scans the corpus",
+    "queries": [
+      {
+        "query": "wrapping_mul",
+        "files": 166,
+        "p50_ns_median": 59913066,
+        "p95_ns_median": 68501310,
+        "runs_ns": [
+          59913066,
+          55432895,
+          68501310
+        ]
+      },
+      {
+        "query": "expect_err",
+        "files": 22,
+        "p50_ns_median": 61221392,
+        "p95_ns_median": 79497318,
+        "runs_ns": [
+          56188086,
+          79497318,
+          61221392
+        ]
+      },
+      {
+        "query": "check_cfg",
+        "files": 10,
+        "p50_ns_median": 58062167,
+        "p95_ns_median": 61916451,
+        "runs_ns": [
+          61916451,
+          58062167,
+          54171941
+        ]
+      },
+      {
+        "query": "const_eval",
+        "files": 3,
+        "p50_ns_median": 67316208,
+        "p95_ns_median": 68118130,
+        "runs_ns": [
+          67316208,
+          68118130,
+          65784736
+        ]
+      },
+      {
+        "query": "symbol_lookup",
+        "files": 5,
+        "p50_ns_median": 52009422,
+        "p95_ns_median": 65751355,
+        "runs_ns": [
+          65751355,
+          52009422,
+          49812722
+        ]
+      },
+      {
+        "query": "parse_u64",
+        "files": 183,
+        "p50_ns_median": 57591754,
+        "p95_ns_median": 61381226,
+        "runs_ns": [
+          57591754,
+          61381226,
+          56319169
+        ]
+      },
+      {
+        "query": "route_id",
+        "files": 28,
+        "p50_ns_median": 73802353,
+        "p95_ns_median": 84948246,
+        "runs_ns": [
+          50139642,
+          84948246,
+          73802353
+        ]
+      },
+      {
+        "query": "unwrap_or_else",
+        "files": 6,
+        "p50_ns_median": 55341822,
+        "p95_ns_median": 77499914,
+        "runs_ns": [
+          50508801,
+          77499914,
+          55341822
+        ]
+      },
+      {
+        "query": "io_error",
+        "files": 52,
+        "p50_ns_median": 73332201,
+        "p95_ns_median": 83635231,
+        "runs_ns": [
+          51445087,
+          73332201,
+          83635231
+        ]
+      },
+      {
+        "query": "Xxh64",
+        "files": 46,
+        "p50_ns_median": 48467526,
+        "p95_ns_median": 85396339,
+        "runs_ns": [
+          48467526,
+          85396339,
+          46887332
+        ]
+      }
+    ]
+  },
+  "python": {
+    "script": "bench/baseline.py",
+    "algorithm": "preloaded lowercased bytes, linear bytes.count scan per query (no index)",
+    "load_ns_median": 956881306,
+    "queries": [
+      {
+        "query": "wrapping_mul",
+        "files": 166,
+        "hits": 532,
+        "p50_ns_median": 115409602,
+        "p95_ns_median": 133852463
+      },
+      {
+        "query": "expect_err",
+        "files": 22,
+        "hits": 920,
+        "p50_ns_median": 134524461,
+        "p95_ns_median": 150403912
+      },
+      {
+        "query": "check_cfg",
+        "files": 10,
+        "hits": 97,
+        "p50_ns_median": 123416540,
+        "p95_ns_median": 136385592
+      },
+      {
+        "query": "const_eval",
+        "files": 3,
+        "hits": 3,
+        "p50_ns_median": 153270290,
+        "p95_ns_median": 176628313
+      },
+      {
+        "query": "symbol_lookup",
+        "files": 5,
+        "hits": 8,
+        "p50_ns_median": 102074921,
+        "p95_ns_median": 160004214
+      },
+      {
+        "query": "parse_u64",
+        "files": 183,
+        "hits": 640,
+        "p50_ns_median": 154947696,
+        "p95_ns_median": 172065160
+      },
+      {
+        "query": "route_id",
+        "files": 28,
+        "hits": 182,
+        "p50_ns_median": 159427337,
+        "p95_ns_median": 174547537
+      },
+      {
+        "query": "unwrap_or_else",
+        "files": 6,
+        "hits": 24,
+        "p50_ns_median": 123877913,
+        "p95_ns_median": 140106953
+      },
+      {
+        "query": "io_error",
+        "files": 52,
+        "hits": 243,
+        "p50_ns_median": 154458322,
+        "p95_ns_median": 188175967
+      },
+      {
+        "query": "Xxh64",
+        "files": 46,
+        "hits": 423,
+        "p50_ns_median": 155379477,
+        "p95_ns_median": 161594575
+      }
+    ]
+  },
+  "correctness": {
+    "ok": true,
+    "mismatches": []
+  },
+  "methodology": {
+    "runs": 3,
+    "blood": "median over runs of the binary's own index build; per-query p50/p95 are medians of 9 in-process warm reps (candidate texts preloaded); cold is one end-to-end run reading candidate files",
+    "rg": "median wall time over runs of one rg process per query, page cache warm",
+    "python": "median over runs; each run loads files once then times 9 scans per query"
+  },
+  "generated_at": "2026-12-31T09:02:00+00:00"
+}

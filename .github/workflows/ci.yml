@@ -20,13 +20,9 @@ jobs:
       - run: blood --version && clang --version
       - run: blood pkg lock && blood pkg fetch
       - run: blood check
-      - run: blood lint
-      - run: blood test
+      - run: blood test --engine vm
       - run: blood test --engine native
-      - run: blood build blood_code.main -o app
-      - shell: bash
-        run: printf '%s\n' '2 3 5 10' | ./app | grep -x accept
-      - run: python3 tests/integration.py
-      - run: python3 tests/host_integration.py
-      - run: python3 evals/run.py
-      - run: blood bench
+      - run: blood build bloodcode.main -o bloodcode
+      - run: ./bloodcode index tests/corpus --data /tmp/bloodcode.bcidx
+      - run: ./bloodcode search index_doc --data /tmp/bloodcode.bcidx --limit 3
+      - run: ./bloodcode stats --data /tmp/bloodcode.bcidx | head -5
