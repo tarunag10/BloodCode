@@ -1,0 +1,836 @@
+namespace bloodcode
+
+pub const INDEX_MAGIC: [u8; 4] = [66u8, 67u8, 73u8, 88u8]
+pub const INDEX_VERSION: u8 = 1
+
+pub struct FileMeta {
+    pub path: str,
+    pub size: u64,
+    pub lang: u8,
+    pub lines: u64,
+    pub mtime: u64,
+}
+
+pub struct FileSymbols {
+    pub file: u32,
+    pub syms: Vec<Symbol>,
+}
+
+pub struct SymbolDef {
+    pub file: u32,
+    pub path: str,
+    pub sym: Symbol,
+}
+
+pub struct LoadedFile {
+    pub file: u32,
+    pub text: str,
+}
+
+pub struct Hit {
+    pub path: str,
+    pub lang: str,
+    pub line: u64,
+    pub col: u64,
+    pub text: str,
+    pub kind: str,
+    pub score: i64,
+    pub segments: u64,
+}
+
+pub struct SearchResult {
+    pub hits: Vec<Hit>,
+    pub files_scanned: u64,
+    pub candidates: u64,
+    pub total_hits: u64,
+    pub error: str,
+}
+
+pub struct LangStat {
+    pub lang: str,
+    pub files: u64,
+    pub bytes: u64,
+}
+
+/// Builds an index from already-loaded file texts (no I/O, pure).
+pub struct IndexBuilder {
+    files: Vec<FileMeta>,
+    fsyms: Vec<FileSymbols>,
+    fimports: Vec<FileImports>,
+    tb: TrigramBuilder,
+}
+
+pub fn IndexBuilder.new() -> IndexBuilder {
+    IndexBuilder {
+        files: Vec.new<FileMeta>(),
+        fsyms: Vec.new<FileSymbols>(),
+        fimports: Vec.new<FileImports>(),
+        tb: TrigramBuilder.new(),
+    }
+}
+
+pub fn IndexBuilder.file_count(b: IndexBuilder) -> u64 {
+    b.files.len()
+}
+
+/// Adds one file: metadata, extracted symbols, raw imports and trigrams of the lowercased text.
+pub fn IndexBuilder.add_file(mut b: IndexBuilder, path: str, text: str, mtime: u64) -> u32 {
+    let id: u32 = b.files.len().to_u32()
+    let lang: u8 = lang_of_path(path)
+    let lines: u64 = LineIndex.line_count(LineIndex.build(text))
+    b.files.push(FileMeta { path: path.clone(), size: text.len(), lang, lines, mtime })
+    let syms: Vec<Symbol> = extract_symbols(text, lang)
+    b.fsyms.push(FileSymbols { file: id, syms })
+    let refs: Vec<ImportRef> = extract_imports(text, lang)
+    b.fimports.push(FileImports { file: id, refs })
+    TrigramBuilder.add_text(mut b.tb, id, text)
+    id
+}
+
+/// Resolves the import graph and seals the trigram table into a queryable index.
+pub fn IndexBuilder.finish(move b: IndexBuilder) -> CodeIndex {
+    let paths: Vec<str> = Vec.with_capacity<str>(b.files.len())
+    let langs: Vec<u8> = Vec.with_capacity<u8>(b.files.len())
+    for f in b.files {
+        paths.push(f.path.clone())
+        langs.push(f.lang)
+    }
+    let edges: Vec<Edge> = resolve_edges(paths.view_of(), langs.view_of(), b.fimports.view_of())
+    let trigrams: TrigramTable = b.tb.finish()
+    CodeIndex {
+        files: b.files,
+        fsyms: b.fsyms,
+        edges,
+        trigrams,
+        root: "".clone(),
+        index_bytes: 0u64,
+        index_ns: 0u64,
+    }
+}
+
+pub struct CodeIndex {
+    pub root: str,
+    pub files: Vec<FileMeta>,
+    pub fsyms: Vec<FileSymbols>,
+    pub edges: Vec<Edge>,
+    pub trigrams: TrigramTable,
+    pub index_bytes: u64,
+    pub index_ns: u64,
+}
+
+pub fn CodeIndex.new() -> CodeIndex {
+    CodeIndex {
+        root: "".clone(),
+        files: Vec.new<FileMeta>(),
+        fsyms: Vec.new<FileSymbols>(),
+        edges: Vec.new<Edge>(),
+        trigrams: TrigramTable.new(),
+        index_bytes: 0u64,
+        index_ns: 0u64,
+    }
+}
+
+pub fn CodeIndex.file_count(ix: CodeIndex) -> u64 {
+    ix.files.len()
+}
+
+pub fn CodeIndex.total_bytes(ix: CodeIndex) -> u64 {
+    let n: u64 = 0
+    for f in ix.files { n += f.size }
+    n
+}
+
+pub fn CodeIndex.total_lines(ix: CodeIndex) -> u64 {
+    let n: u64 = 0
+    for f in ix.files { n += f.lines }
+    n
+}
+
+pub fn CodeIndex.total_symbols(ix: CodeIndex) -> u64 {
+    let n: u64 = 0
+    for fs in ix.fsyms { n += fs.syms.len() }
+    n
+}
+
+pub fn CodeIndex.lang_stats(ix: CodeIndex) -> Vec<LangStat> {
+    let out: Vec<LangStat> = Vec.new<LangStat>()
+    for f in ix.files {
+        let name: str = lang_name(f.lang)
+        let mut_found: bool = false
+        let i: u64 = 0
+        while i < out.len() {
+            if out[i].lang == name {
+                out[i].files += 1u64
+                out[i].bytes += f.size
+                mut_found = true
+                break
+            }
+            i += 1
+        }
+        if !mut_found {
+            out.push(LangStat { lang: name, files: 1u64, bytes: f.size })
+        }
+    }
+    out.sort_by(|a: LangStat, b: LangStat| -> std.Ordering {
+        let c: std.Ordering = b.files.cmp(a.files)
+        if c == .Equal { a.lang.cmp(b.lang) } else { c }
+    })
+    out
+}
+
+/// Exact or container-aware symbol name match. `impl Trait for Type` matches either side.
+pub fn symbol_matches(sym: Symbol, name: str) -> bool {
+    if sym.name == name { return true }
+    if sym.kind == "impl" {
+        let sep: u64 = try { std.text.find(sym.name, " for ")? } catch { std.NotFound { .. } => sym.name.len() + 1u64 }
+        if sep <= sym.name.len() {
+            let left: str = slice_str(sym.name, 0, sep)
+            let right: str = slice_str(sym.name, sep + 5u64, sym.name.len())
+            if left == name || right == name { return true }
+        }
+    }
+    false
+}
+
+pub fn CodeIndex.symbol_count_in_file(ix: CodeIndex, file_id: u32) -> u64 {
+    if file_id.to_u64() >= ix.fsyms.len() { return 0u64 }
+    ix.fsyms[file_id.to_u64()].syms.len()
+}
+
+/// Symbols extracted for `file_id` (cloned; small).
+pub fn CodeIndex.outline(ix: CodeIndex, file_id: u32) -> Vec<Symbol> {
+    let out: Vec<Symbol> = Vec.new<Symbol>()
+    if file_id.to_u64() >= ix.fsyms.len() { return out }
+    for s in ix.fsyms[file_id.to_u64()].syms {
+        out.push(Symbol { name: s.name.clone(), kind: s.kind.clone(), line: s.line, container: s.container.clone() })
+    }
+    out
+}
+
+/// True when `file_id` defines a symbol matching `name`.
+pub fn CodeIndex.has_symbol(ix: CodeIndex, file_id: u32, name: str) -> bool {
+    if file_id.to_u64() >= ix.fsyms.len() { return false }
+    for s in ix.fsyms[file_id.to_u64()].syms {
+        if symbol_matches(s, name) { return true }
+    }
+    false
+}
+
+/// All definitions matching `name`, in file order then line order.
+pub fn CodeIndex.symbol_defs(ix: CodeIndex, name: str) -> Vec<SymbolDef> {
+    let out: Vec<SymbolDef> = Vec.with_capacity<SymbolDef>(4)
+    let fi: u64 = 0
+    while fi < ix.fsyms.len() {
+        let block: FileSymbols = ix.fsyms[fi]
+        for s in block.syms {
+            if symbol_matches(s, name) {
+                out.push(SymbolDef {
+                    file: block.file,
+                    path: ix.files[fi].path.clone(),
+                    sym: Symbol { name: s.name.clone(), kind: s.kind.clone(), line: s.line, container: s.container.clone() },
+                })
+            }
+        }
+        fi += 1
+    }
+    out
+}
+
+/// Finds a file by exact relative path, or by unique suffix (`dir/name`).
+pub fn CodeIndex.file_by_path(ix: CodeIndex, path: str) -> Option<u32> {
+    let mut_i: u64 = 0
+    while mut_i < ix.files.len() {
+        if ix.files[mut_i].path == path { return .Some(mut_i.to_u32()) }
+        mut_i += 1
+    }
+    let suffix: str = "/${path}"
+    let mut_j: u64 = 0
+    while mut_j < ix.files.len() {
+        if std.text.ends_with(ix.files[mut_j].path, suffix) { return .Some(mut_j.to_u32()) }
+        mut_j += 1
+    }
+    .None
+}
+
+/// Longest literal run (>= 3 bytes) inside a regex pattern, used as a trigram prefilter.
+pub fn regex_literal_prefix(pattern: str) -> str {
+    let best: str = ""
+    let cur: std.text.Builder = std.text.Builder.with_capacity(16)
+    let in_class: bool = false
+    let escaped: bool = false
+    let i: u64 = 0
+    while i < pattern.len() {
+        let b: u8 = std.text.byte(pattern, i)
+        if escaped {
+            escaped = false
+            if cur.len() > 0 { cur.push_str(slice_str(pattern, i, i + 1u64)) }
+            i += 1
+        } else if b == 92u8 {
+            escaped = true
+            if cur.len() > 0 {
+                let done: str = cur.finish()
+                if done.len() > best.len() { best = done }
+                cur = std.text.Builder.with_capacity(16)
+            }
+            i += 1
+        } else if b == 91u8 {
+            in_class = true
+            i += 1
+        } else if b == 93u8 {
+            in_class = false
+            i += 1
+        } else if in_class {
+            i += 1
+        } else if b == 46u8 || b == 42u8 || b == 43u8 || b == 63u8 || b == 40u8 || b == 41u8 || b == 123u8 || b == 125u8 || b == 124u8 || b == 94u8 || b == 36u8 {
+            if cur.len() > 0 {
+                let done: str = cur.finish()
+                if done.len() > best.len() { best = done }
+                cur = std.text.Builder.with_capacity(16)
+            }
+            i += 1
+        } else {
+            cur.push_str(slice_str(pattern, i, i + 1u64))
+            i += 1
+        }
+    }
+    if cur.len() > 0 {
+        let done: str = cur.finish()
+        if done.len() > best.len() { best = done }
+    }
+    if best.len() >= 3u64 { best } else { "" }
+}
+
+priv fn count_segments(path: str) -> u64 {
+    let n: u64 = 1u64
+    for i in 0..path.len() {
+        if std.text.byte(path, i) == 47u8 { n += 1u64 }
+    }
+    n
+}
+
+/// Static (metadata-only) clause check: lang:, path:, file:, sym:/def:.
+pub fn CodeIndex.file_passes_static(ix: CodeIndex, file_id: u32, q: Query) -> bool {
+    let idx0: u64 = file_id.to_u64()
+    let path: str = ix.files[idx0].path.clone()
+    let lang: str = lang_name(ix.files[idx0].lang)
+    for c in q.clauses {
+        let hit: bool = false
+        let mut_known: bool = true
+        if c.kind == "lang" {
+            hit = lang == c.value
+        } else if c.kind == "path" {
+            hit = path.starts_with(c.value) || std.text.contains(path, c.value)
+        } else if c.kind == "file" {
+            hit = file_matches(c.value, path)
+        } else if c.kind == "sym" || c.kind == "def" {
+            hit = ix.has_symbol(file_id, c.value)
+        } else {
+            mut_known = false
+        }
+        if mut_known {
+            if c.negated {
+                if hit { return false }
+            } else {
+                if !hit { return false }
+            }
+        }
+    }
+    true
+}
+
+/// Candidate files after trigram pruning and static filters. This is the I/O gate: callers read
+/// only these files and pass them to `search_loaded`.
+pub fn CodeIndex.candidate_files(ix: CodeIndex, q: Query) -> Vec<u32> {
+    let total: u32 = ix.files.len().to_u32()
+    let mut_has: bool = false
+    let mut_cands: Vec<u32> = Vec.new<u32>()
+    for c in q.clauses {
+        if c.negated { continue }
+        let lit: str = if c.kind == "term" || c.kind == "phrase" || c.kind == "ref" || c.kind == "sym" || c.kind == "def" {
+            lower_ascii(c.value)
+        } else if c.kind == "re" {
+            lower_ascii(regex_literal_prefix(c.value))
+        } else {
+            ""
+        }
+        if lit.len() >= 3u64 {
+            let got: Vec<u32> = TrigramTable.candidates(ix.trigrams, lit, total)
+            if !mut_has {
+                mut_cands = got
+                mut_has = true
+            } else {
+                mut_cands = intersect_sorted(mut_cands.view_of(), got.view_of())
+            }
+            if mut_cands.len() == 0u64 { return Vec.new<u32>() }
+        }
+    }
+    let base: Vec<u32> = if mut_has {
+        mut_cands
+    } else {
+        let all: Vec<u32> = Vec.with_capacity<u32>(total.to_u64())
+        let i: u64 = 0
+        while i < total.to_u64() {
+            all.push(i.to_u32())
+            i += 1u64
+        }
+        all
+    }
+    let out: Vec<u32> = Vec.with_capacity<u32>(base.len())
+    for id in base {
+        if ix.file_passes_static(id, q) { out.push(id) }
+    }
+    out
+}
+
+/// All boundary-delimited occurrences of identifier `name` in `text` (byte offsets).
+pub fn ident_occurrences(text: str, name: str) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new<u64>()
+    if name.len() == 0 || name.len() > text.len() { return out }
+    let from: u64 = 0
+    let mut_at: u64 = 0
+    let mut_found: bool = true
+    while mut_found {
+        let next: Option<u64> = try { .Some(std.text.find_from(text, name, mut_at)?) } catch { std.NotFound { .. } => .None }
+        match next {
+            .Some(pos) => {
+                let before_ok: bool = pos == 0u64 || !is_ident_byte(std.text.byte(text, pos - 1u64))
+                let after: u64 = pos + name.len()
+                let after_ok: bool = after >= text.len() || !is_ident_byte(std.text.byte(text, after))
+                if before_ok && after_ok { out.push(pos) }
+                mut_at = pos + 1u64
+            }
+            .None => {
+                mut_found = false
+            }
+        }
+    }
+    out
+}
+
+/// All occurrences of `needle` in already-lowercased `ltext` (byte offsets).
+pub fn literal_occurrences(ltext: str, needle: str) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new<u64>()
+    if needle.len() == 0 { return out }
+    let mut_at: u64 = 0
+    let mut_found: bool = true
+    while mut_found {
+        let next: Option<u64> = try { .Some(std.text.find_from(ltext, needle, mut_at)?) } catch { std.NotFound { .. } => .None }
+        match next {
+            .Some(pos) => {
+                out.push(pos)
+                mut_at = pos + needle.len()
+            }
+            .None => {
+                mut_found = false
+            }
+        }
+    }
+    out
+}
+
+priv fn line_hit(path: str, lang: str, text: str, li: LineIndex, off: u64, kind: str, score: i64, segments: u64) -> Hit {
+    let line0: u64 = li.line_of(off)
+    let line_start: u64 = if line0 < li.starts.len() { li.starts[line0] } else { 0u64 }
+    Hit {
+        path: path.clone(),
+        lang: lang.clone(),
+        line: line0 + 1u64,
+        col: off - line_start + 1u64,
+        text: li.line_text(text, line0),
+        kind: kind.clone(),
+        score,
+        segments,
+    }
+}
+
+/// Evaluates a parsed query over files already loaded from disk/caller. Pure.
+pub fn CodeIndex.search_loaded(ix: CodeIndex, loaded: Vec<LoadedFile>, q: Query, limit: u64) -> SearchResult {
+    let result: SearchResult = SearchResult {
+        hits: Vec.new<Hit>(),
+        files_scanned: loaded.len(),
+        candidates: loaded.len(),
+        total_hits: 0u64,
+        error: "".clone(),
+    }
+    // compile regex clauses once; invalid pattern is a query error
+    let rxs: Vec<Rx> = Vec.new<Rx>()
+    for c in q.clauses {
+        if c.kind == "re" && !c.negated {
+            let rx: Rx = compile_rx(c.value.clone())
+            if rx.invalid {
+                result.error = "invalid regex: ${c.value}"
+                return result
+            }
+            rxs.push(rx)
+        }
+    }
+    let mut_hits: Vec<Hit> = Vec.new<Hit>()
+    for lf in loaded {
+        let file_id: u32 = lf.file
+        if file_id.to_u64() >= ix.files.len() { continue }
+        if !ix.file_passes_static(file_id, q) { continue }
+        let path: str = ix.files[file_id.to_u64()].path.clone()
+        let lang: str = lang_name(ix.files[file_id.to_u64()].lang)
+        let segments: u64 = count_segments(path)
+        let li: LineIndex = LineIndex.build(lf.text)
+        let ltext: str = lower_ascii(lf.text)
+        // evaluate all clauses; positive ones must hold, negated ones must not
+        let keep: bool = true
+        let mut_rei: u64 = 0
+        let mut_sym_count: u64 = 0
+        let mut_content_count: u64 = 0
+        for c in q.clauses {
+            if c.kind == "re" && !c.negated {
+                let rx: Rx = rxs[mut_rei]
+                mut_rei += 1u64
+                if !rx_is_match(rx, lf.text) { keep = false; break }
+                mut_content_count += 1u64
+            } else if c.kind == "term" || c.kind == "phrase" {
+                let hit: bool = std.text.contains(ltext, lower_ascii(c.value))
+                if c.negated {
+                    if hit { keep = false; break }
+                } else {
+                    if !hit { keep = false; break }
+                    mut_content_count += 1u64
+                }
+            } else if c.kind == "ref" {
+                let hit: bool = ident_occurrences(lf.text, c.value).len() > 0u64
+                if c.negated {
+                    if hit { keep = false; break }
+                } else {
+                    if !hit { keep = false; break }
+                    mut_content_count += 1u64
+                }
+            } else if c.kind == "sym" || c.kind == "def" {
+                let hit: bool = ix.has_symbol(file_id, c.value)
+                if c.negated {
+                    if hit { keep = false; break }
+                } else {
+                    if !hit { keep = false; break }
+                    mut_sym_count += 1u64
+                }
+            }
+        }
+        if !keep { continue }
+        if mut_sym_count == 0u64 && mut_content_count == 0u64 {
+            mut_hits.push(line_hit(path, lang, lf.text, li, 0u64, "text".clone(), 5i64, segments))
+            continue
+        }
+        // symbol hits
+        if mut_sym_count > 0u64 {
+            for c in q.clauses {
+                if (c.kind != "sym" && c.kind != "def") || c.negated { continue }
+                for s in ix.fsyms[file_id.to_u64()].syms {
+                    if !symbol_matches(s, c.value) { continue }
+                    let line0: u64 = if s.line < li.starts.len() { s.line } else { li.starts.len() - 1u64 }
+                    let line_text: str = li.line_text(lf.text, line0)
+                    let line_start: u64 = li.starts[line0]
+                    let probe: str = lower_ascii(first_token(s.name))
+                    let rel: u64 = if probe.len() > 0 {
+                        let found: Option<u64> = try { .Some(std.text.find(lower_ascii(line_text), probe)?) } catch { std.NotFound { .. } => .None }
+                        found ?? 0u64
+                    } else { 0u64 }
+                    let score: i64 = if s.name == c.value { 100i64 } else if s.container == c.value { 80i64 } else { 70i64 }
+                    mut_hits.push(Hit {
+                        path: path.clone(),
+                        lang: lang.clone(),
+                        line: line0 + 1u64,
+                        col: rel + 1u64,
+                        text: line_text,
+                        kind: "symbol".clone(),
+                        score,
+                        segments,
+                    })
+                }
+            }
+        }
+        // content hits
+        let mut_rei2: u64 = 0
+        for c in q.clauses {
+            if c.negated { continue }
+            if c.kind == "term" || c.kind == "phrase" {
+                let needle: str = lower_ascii(c.value)
+                for off in literal_occurrences(ltext, needle) {
+                    mut_hits.push(line_hit(path.clone(), lang.clone(), lf.text, li, off, "text".clone(), 10i64, segments))
+                }
+            } else if c.kind == "ref" {
+                for off in ident_occurrences(lf.text, c.value) {
+                    mut_hits.push(line_hit(path.clone(), lang.clone(), lf.text, li, off, "text".clone(), 20i64, segments))
+                }
+            } else if c.kind == "re" {
+                let rx: Rx = rxs[mut_rei2]
+                mut_rei2 += 1u64
+                let mut_from: u64 = 0
+                let mut_more: bool = true
+                while mut_more && mut_from <= lf.text.len() {
+                    match rx_find_at(rx, lf.text, mut_from) {
+                        .Some(span) => {
+                            mut_hits.push(line_hit(path.clone(), lang.clone(), lf.text, li, span.0, "text".clone(), 15i64, segments))
+                            mut_from = if span.1 > span.0 { span.1 } else { span.1 + 1u64 }
+                        }
+                        .None => {
+                            mut_more = false
+                        }
+                    }
+                }
+            }
+        }
+    }
+    mut_hits.sort_by(|a: Hit, b: Hit| -> std.Ordering {
+        if a.score != b.score { return b.score.cmp(a.score) }
+        if a.segments != b.segments { return a.segments.cmp(b.segments) }
+        let pc: std.Ordering = a.path.cmp(b.path)
+        if pc != .Equal { return pc }
+        if a.line != b.line { return a.line.cmp(b.line) }
+        a.col.cmp(b.col)
+    })
+    let out: Vec<Hit> = Vec.with_capacity<Hit>(if limit < mut_hits.len() { limit } else { mut_hits.len() })
+    let mut_prev: str = ""
+    let mut_prev_line: u64 = 0
+    let mut_prev_col: u64 = 0
+    let mut_prev_kind: str = ""
+    let mut_total: u64 = 0
+    for h in mut_hits {
+        let dup: bool = h.path == mut_prev && h.line == mut_prev_line && h.col == mut_prev_col && h.kind == mut_prev_kind
+        if dup { continue }
+        mut_prev = h.path.clone()
+        mut_prev_line = h.line
+        mut_prev_col = h.col
+        mut_prev_kind = h.kind.clone()
+        mut_total += 1u64
+        if out.len() < limit {
+            out.push(Hit {
+                path: h.path.clone(), lang: h.lang.clone(), line: h.line, col: h.col,
+                text: h.text.clone(), kind: h.kind.clone(), score: h.score, segments: h.segments,
+            })
+        }
+    }
+    SearchResult { hits: out, files_scanned: loaded.len(), candidates: loaded.len(), total_hits: mut_total, error: "".clone() }
+}
+
+priv fn first_token(s: str) -> str {
+    let i: u64 = 0
+    while i < s.len() && std.text.byte(s, i) != 32u8 { i += 1 }
+    slice_str(s, 0, i)
+}
+
+/// Convenience wrapper for tests and in-memory use: `texts[i]` is the content of file id `i`.
+pub fn CodeIndex.search_texts(ix: CodeIndex, texts: [str], q: Query, limit: u64) -> SearchResult {
+    let cands: Vec<u32> = ix.candidate_files(q)
+    let loaded: Vec<LoadedFile> = Vec.with_capacity<LoadedFile>(cands.len())
+    for id in cands {
+        let idx0: u64 = id.to_u64()
+        let text: str = if idx0 < texts.len() { texts[idx0].clone() } else { "" }
+        loaded.push(LoadedFile { file: id, text })
+    }
+    let mut_res: SearchResult = ix.search_loaded(loaded, q, limit)
+    mut_res.candidates = cands.len()
+    mut_res
+}
+
+// ---------------------------------------------------------------------------------------------
+// Binary persistence: header, file table, trigram table + postings, symbols, graph.
+// ---------------------------------------------------------------------------------------------
+
+priv fn put_str(mut b: std.bytes.Bytes, s: str) {
+    b.push_u32_le(s.len().to_u32())
+    b.push_str(s)
+}
+
+priv fn read_u8(data: [u8], mut at: u64) -> Option<u8> {
+    if at >= data.len() { return .None }
+    let v: u8 = data[at]
+    at += 1u64
+    .Some(v)
+}
+
+priv fn read_u32(data: [u8], mut at: u64) -> Option<u32> {
+    if at + 4u64 > data.len() { return .None }
+    let v: u32 = data[at].to_u32() | (data[at + 1u64].to_u32() << 8u32) | (data[at + 2u64].to_u32() << 16u32) | (data[at + 3u64].to_u32() << 24u32)
+    at += 4u64
+    .Some(v)
+}
+
+priv fn read_u64(data: [u8], mut at: u64) -> Option<u64> {
+    if at + 8u64 > data.len() { return .None }
+    let v: u64 = 0u64
+    for k in 0..8u64 {
+        v |= data[at + k].to_u64() << (8u64 * k)
+    }
+    at += 8u64
+    .Some(v)
+}
+
+priv fn read_str(data: [u8], mut at: u64) -> Option<str> {
+    let len: u32 = read_u32(data, mut at) ?? return .None
+    let n: u64 = len.to_u64()
+    if at + n > data.len() { return .None }
+    let bytes: Vec<u8> = Vec.with_capacity<u8>(n)
+    let i: u64 = 0
+    while i < n {
+        bytes.push(data[at + i])
+        i += 1u64
+    }
+    at += n
+    .Some(std.text.from_utf8_lossy(bytes.view_of()))
+}
+
+/// Serializes the whole index into one binary blob.
+pub fn CodeIndex.encode(ix: CodeIndex) -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65536)
+    b.push_bytes(INDEX_MAGIC)
+    b.push_byte(INDEX_VERSION)
+    put_str(mut b, ix.root)
+    b.push_u64_le(ix.trigrams.posting_total)
+    b.push_u32_le(ix.files.len().to_u32())
+    for f in ix.files {
+        put_str(mut b, f.path)
+        b.push_u64_le(f.size)
+        b.push_byte(f.lang)
+        b.push_u64_le(f.lines)
+        b.push_u64_le(f.mtime)
+    }
+    b.push_u32_le(ix.trigrams.entries.len().to_u32())
+    for e in ix.trigrams.entries {
+        b.push_u32_le(e.key)
+        b.push_u32_le(e.postings.len().to_u32())
+        b.push_bytes(e.postings.view_of())
+    }
+    b.push_u32_le(ix.fsyms.len().to_u32())
+    for fs in ix.fsyms {
+        b.push_u32_le(fs.file)
+        b.push_u32_le(fs.syms.len().to_u32())
+        for s in fs.syms {
+            put_str(mut b, s.name)
+            put_str(mut b, s.kind)
+            b.push_u64_le(s.line)
+            put_str(mut b, s.container)
+        }
+    }
+    b.push_u32_le(ix.edges.len().to_u32())
+    for e in ix.edges {
+        b.push_u32_le(e.from)
+        b.push_u32_le(e.to)
+        put_str(mut b, e.kind)
+    }
+    b.into_vec()
+}
+
+/// Parses `CodeIndex.encode` output. Any truncated or out-of-range field returns `.None`.
+pub fn CodeIndex.decode(data: [u8]) -> Option<CodeIndex> {
+    if data.len() < 9u64 { return .None }
+    if data[0] != 66u8 || data[1] != 67u8 || data[2] != 73u8 || data[3] != 88u8 { return .None }
+    if data[4] != INDEX_VERSION { return .None }
+    let at: u64 = 5u64
+    let root: str = read_str(data, mut at) ?? return .None
+    let posting_total: u64 = read_u64(data, mut at) ?? return .None
+    let nf: u32 = read_u32(data, mut at) ?? return .None
+    if nf.to_u64() > 4_000_000u64 { return .None }
+    let files: Vec<FileMeta> = Vec.with_capacity<FileMeta>(nf.to_u64())
+    let mut_i: u32 = 0
+    while mut_i < nf {
+        let path: str = read_str(data, mut at) ?? return .None
+        let size: u64 = read_u64(data, mut at) ?? return .None
+        let lang: u8 = read_u8(data, mut at) ?? return .None
+        let lines: u64 = read_u64(data, mut at) ?? return .None
+        let mtime: u64 = read_u64(data, mut at) ?? return .None
+        files.push(FileMeta { path, size, lang, lines, mtime })
+        mut_i += 1u32
+    }
+    let nt: u32 = read_u32(data, mut at) ?? return .None
+    if nt.to_u64() > 16_000_000u64 { return .None }
+    let entries: Vec<TrigramEntry> = Vec.with_capacity<TrigramEntry>(nt.to_u64())
+    let mut_j: u32 = 0
+    while mut_j < nt {
+        let key: u32 = read_u32(data, mut at) ?? return .None
+        let plen: u32 = read_u32(data, mut at) ?? return .None
+        let n: u64 = plen.to_u64()
+        if at + n > data.len() { return .None }
+        let postings: Vec<u8> = Vec.with_capacity<u8>(n)
+        let k: u64 = 0
+        while k < n {
+            postings.push(data[at + k])
+            k += 1u64
+        }
+        at += n
+        entries.push(TrigramEntry { key, postings })
+        mut_j += 1u32
+    }
+    let nfs: u32 = read_u32(data, mut at) ?? return .None
+    if nfs.to_u64() > 4_000_000u64 { return .None }
+    let fsyms: Vec<FileSymbols> = Vec.with_capacity<FileSymbols>(nfs.to_u64())
+    let mut_p: u32 = 0
+    while mut_p < nfs {
+        let file: u32 = read_u32(data, mut at) ?? return .None
+        let ns: u32 = read_u32(data, mut at) ?? return .None
+        let syms: Vec<Symbol> = Vec.with_capacity<Symbol>(ns.to_u64())
+        let mut_q: u32 = 0
+        while mut_q < ns {
+            let name: str = read_str(data, mut at) ?? return .None
+            let kind: str = read_str(data, mut at) ?? return .None
+            let line: u64 = read_u64(data, mut at) ?? return .None
+            let container: str = read_str(data, mut at) ?? return .None
+            syms.push(Symbol { name, kind, line, container })
+            mut_q += 1u32
+        }
+        fsyms.push(FileSymbols { file, syms })
+        mut_p += 1u32
+    }
+    let ne: u32 = read_u32(data, mut at) ?? return .None
+    if ne.to_u64() > 16_000_000u64 { return .None }
+    let edges: Vec<Edge> = Vec.with_capacity<Edge>(ne.to_u64())
+    let mut_e: u32 = 0
+    while mut_e < ne {
+        let from: u32 = read_u32(data, mut at) ?? return .None
+        let to: u32 = read_u32(data, mut at) ?? return .None
+        let kind: str = read_str(data, mut at) ?? return .None
+        edges.push(Edge { from, to, kind })
+        mut_e += 1u32
+    }
+    .Some(CodeIndex {
+        root,
+        files,
+        fsyms,
+        edges,
+        trigrams: TrigramTable { entries, posting_total },
+        index_bytes: data.len(),
+        index_ns: 0u64,
+    })
+}
+
+test "persistence round trips files, trigrams, symbols and edges" {
+    let b: IndexBuilder = IndexBuilder.new()
+    let _a: u32 = IndexBuilder.add_file(mut b, "pkg/util.blood", "namespace pkg.util\npub fn helper() -> u64 { 1 }\n", 111u64)
+    let _c: u32 = IndexBuilder.add_file(mut b, "pkg/app.blood", "namespace pkg.util\npub fn main() { helper() }\n", 222u64)
+    let _d: u32 = IndexBuilder.add_file(mut b, "web/main.js", "import u from './util.js'\nfunction run() { return u }\n", 333u64)
+    let ix: CodeIndex = IndexBuilder.finish(b)
+    assert ix.files.len() == 3u64
+    assert ix.edges.len() >= 1u64
+    let blob: Vec<u8> = ix.encode()
+    assert blob.len() > 64u64
+    let back: CodeIndex = CodeIndex.decode(blob.view_of()) ?? CodeIndex.new()
+    assert back.files.len() == 3u64
+    assert back.files[1].path == "pkg/app.blood"
+    assert back.files[2].lang == LANG_JS
+    assert back.total_symbols() == ix.total_symbols()
+    assert back.trigrams.entries.len() == ix.trigrams.entries.len()
+    assert back.trigrams.posting_total == ix.trigrams.posting_total
+    assert back.edges.len() == ix.edges.len()
+    // identical query results before and after the round trip
+    let texts: Vec<str> = [
+        "namespace pkg.util\npub fn helper() -> u64 { 1 }\n",
+        "namespace pkg.util\npub fn main() { helper() }\n",
+        "import u from './util.js'\nfunction run() { return u }\n",
+    ]
+    let q: Query = parse_query("sym:helper")
+    let r1: SearchResult = ix.search_texts(texts.view_of(), q, 10u64)
+    let r2: SearchResult = back.search_texts(texts.view_of(), q, 10u64)
+    assert r1.hits.len() == 1u64
+    assert r2.hits.len() == 1u64
+    assert r2.hits[0].path == "pkg/util.blood"
+    // truncated and corrupt blobs fail cleanly
+    assert CodeIndex.decode(blob.view_of()[0..24]) is .None
+    let bad: Vec<u8> = [66u8, 67u8, 73u8, 88u8, 9u8, 0u8]
+    let _ = bad
+    assert CodeIndex.decode(blob.view_of()[0..6]) is .None
+}

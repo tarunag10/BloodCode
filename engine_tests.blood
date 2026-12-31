@@ -1,0 +1,196 @@
+namespace bloodcode
+
+/// Shared in-memory corpus used by the query and ranking tests.
+priv fn test_corpus() -> (CodeIndex, Vec<str>) {
+    let texts: Vec<str> = [
+        "# BloodCode\n\nindex_doc appears here too.\n",
+        "nothing relevant here\n",
+        "namespace src.engine\npub struct Store {\n    pub entries: u64,\n}\npub fn index_doc(text: str) -> u64 {\n    let n: u64 = text.len()\n    n\n}\npriv fn helper() -> u64 { index_doc(\"x\") }\n",
+        "namespace src.engine\npub fn main() -> u64 {\n    index_doc(\"main\")\n}\n",
+        "class Store:\n    def index_doc(self, text):\n        return len(text)\n",
+        "import { store } from './store.js'\nfunction index_doc(text) {\n  return text.length\n}\n",
+    ]
+    let paths: Vec<str> = [
+        "README.md",
+        "docs/notes.txt",
+        "src/engine.blood",
+        "src/main.blood",
+        "src/util.py",
+        "web/app.js",
+    ]
+    let b: IndexBuilder = IndexBuilder.new()
+    let i: u64 = 0
+    while i < paths.len() {
+        let _ = IndexBuilder.add_file(mut b, paths[i], texts[i], i * 10u64)
+        i += 1u64
+    }
+    let ix: CodeIndex = IndexBuilder.finish(b)
+    (ix, texts)
+}
+
+priv fn hit_paths(r: SearchResult) -> str {
+    let out: str = ""
+    for h in r.hits {
+        out = "${out}${h.path}:${h.line}:${h.col}:${h.kind}\n"
+    }
+    out
+}
+
+test "literal term hits all occurrences across files" {
+    let (ix, texts) = test_corpus()
+    let r: SearchResult = ix.search_texts(texts.view_of(), parse_query("index_doc"), 50u64)
+    assert r.error.len() == 0u64
+    assert r.files_scanned == 5u64
+    assert r.candidates == 5u64
+    let paths: str = hit_paths(r)
+    assert std.text.contains(paths, "README.md:3:1:text")
+    assert std.text.contains(paths, "src/engine.blood:5:8:text")
+    assert std.text.contains(paths, "src/util.py:2:9:text")
+    assert !std.text.contains(paths, "docs/notes.txt")
+}
+
+test "phrase query requires the exact byte sequence" {
+    let (ix, texts) = test_corpus()
+    let exact: SearchResult = ix.search_texts(texts.view_of(), parse_query("\"pub fn main\""), 20u64)
+    assert exact.hits.len() == 1u64
+    assert exact.hits[0].path == "src/main.blood"
+    assert exact.hits[0].line == 2u64
+    let none: SearchResult = ix.search_texts(texts.view_of(), parse_query("\"fn pub\""), 20u64)
+    assert none.hits.len() == 0u64
+}
+
+test "sym: returns definitions as symbol hits ranked by path depth" {
+    let (ix, texts) = test_corpus()
+    let r: SearchResult = ix.search_texts(texts.view_of(), parse_query("sym:index_doc"), 20u64)
+    assert r.hits.len() == 3u64
+    for h in r.hits {
+        assert h.kind == "symbol"
+        assert h.score == 100i64
+    }
+    assert r.hits[0].path == "src/engine.blood"
+    assert r.hits[0].line == 5u64
+    assert r.hits[1].path == "src/util.py"
+    assert r.hits[2].path == "web/app.js"
+    let store: SearchResult = ix.search_texts(texts.view_of(), parse_query("sym:Store"), 20u64)
+    assert store.hits.len() == 2u64
+    assert store.hits[0].path == "src/engine.blood"
+    assert store.hits[0].line == 2u64
+    assert store.hits[1].path == "src/util.py"
+}
+
+test "ref: lists identifier occurrences and def: only definitions" {
+    let (ix, texts) = test_corpus()
+    let refs: SearchResult = ix.search_texts(texts.view_of(), parse_query("ref:index_doc"), 50u64)
+    let paths: str = hit_paths(refs)
+    assert std.text.contains(paths, "src/engine.blood:5:8:text")
+    assert std.text.contains(paths, "src/engine.blood:9:27:text")
+    assert std.text.contains(paths, "src/main.blood:3:5:text")
+    assert std.text.contains(paths, "README.md:3:1:text")
+    let defs: SearchResult = ix.search_texts(texts.view_of(), parse_query("def:helper"), 20u64)
+    assert defs.hits.len() == 1u64
+    assert defs.hits[0].path == "src/engine.blood"
+    assert defs.hits[0].kind == "symbol"
+    // identifiers must match on word boundaries, not inside longer names
+    let boundary: SearchResult = ix.search_texts(texts.view_of(), parse_query("ref:index"), 20u64)
+    assert boundary.hits.len() == 0u64
+}
+
+test "language, path and file filters restrict candidates" {
+    let (ix, texts) = test_corpus()
+    let blood: SearchResult = ix.search_texts(texts.view_of(), parse_query("lang:blood index_doc"), 20u64)
+    assert blood.hits.len() == 3u64
+    for h in blood.hits { assert h.lang == "blood" }
+    let py: SearchResult = ix.search_texts(texts.view_of(), parse_query("lang:python index_doc"), 20u64)
+    assert py.hits.len() == 1u64
+    assert py.hits[0].path == "src/util.py"
+    let web: SearchResult = ix.search_texts(texts.view_of(), parse_query("path:web/ index_doc"), 20u64)
+    assert web.hits.len() == 1u64
+    assert web.hits[0].path == "web/app.js"
+    let js: SearchResult = ix.search_texts(texts.view_of(), parse_query("file:*.js index_doc"), 20u64)
+    assert js.hits.len() == 1u64
+    assert js.hits[0].path == "web/app.js"
+    let meta_only: SearchResult = ix.search_texts(texts.view_of(), parse_query("lang:python"), 20u64)
+    assert meta_only.hits.len() == 1u64
+    assert meta_only.hits[0].path == "src/util.py"
+}
+
+test "negation filters files and invalid regex is reported" {
+    let (ix, texts) = test_corpus()
+    let no_js: SearchResult = ix.search_texts(texts.view_of(), parse_query("index_doc not:length"), 50u64)
+    let paths: str = hit_paths(no_js)
+    assert no_js.hits.len() > 0u64
+    assert !std.text.contains(paths, "web/app.js")
+    assert std.text.contains(paths, "src/engine.blood")
+    let no_py: SearchResult = ix.search_texts(texts.view_of(), parse_query("index_doc not:lang:python"), 50u64)
+    assert !std.text.contains(hit_paths(no_py), "src/util.py")
+    let no_sym: SearchResult = ix.search_texts(texts.view_of(), parse_query("index_doc not:sym:index_doc"), 50u64)
+    assert no_sym.hits.len() == 2u64
+    assert !std.text.contains(hit_paths(no_sym), "src/engine.blood")
+    assert !std.text.contains(hit_paths(no_sym), "src/util.py")
+    let bad: SearchResult = ix.search_texts(texts.view_of(), parse_query("re:(unclosed"), 20u64)
+    assert bad.error.len() > 0u64
+    assert bad.hits.len() == 0u64
+}
+
+test "regex query matches and reports byte columns" {
+    let (ix, texts) = test_corpus()
+    let r: SearchResult = ix.search_texts(texts.view_of(), parse_query("re:fn\\s+index\\w+"), 20u64)
+    assert r.error.len() == 0u64
+    assert r.hits.len() == 1u64
+    assert r.hits[0].path == "src/engine.blood"
+    assert r.hits[0].line == 5u64
+    assert r.hits[0].col == 5u64
+    let multi: SearchResult = ix.search_texts(texts.view_of(), parse_query("re:return\\s+\\w+"), 20u64)
+    assert multi.hits.len() >= 2u64
+}
+
+test "ranking prefers symbols, then fewer segments, then path order and honors limit" {
+    let (ix, texts) = test_corpus()
+    let mixed: SearchResult = ix.search_texts(texts.view_of(), parse_query("sym:Store index_doc"), 20u64)
+    // files that pass both must define Store and contain index_doc: engine.blood and util.py
+    assert mixed.hits.len() >= 2u64
+    assert mixed.hits[0].kind == "symbol"
+    assert mixed.hits[0].path == "src/engine.blood"
+    let limited: SearchResult = ix.search_texts(texts.view_of(), parse_query("index_doc"), 2u64)
+    assert limited.hits.len() == 2u64
+    assert limited.total_hits > 2u64
+    // all text hits score the same, so README.md (1 path segment) ranks first
+    assert limited.hits[0].path == "README.md"
+    assert limited.hits[1].path == "src/engine.blood"
+    let repeat: SearchResult = ix.search_texts(texts.view_of(), parse_query("index_doc"), 2u64)
+    assert hit_paths(limited) == hit_paths(repeat)
+}
+
+test "trigram pruning matches brute force on small corpus" {
+    let (ix, texts) = test_corpus()
+    let q: Query = parse_query("index_doc")
+    let cands: Vec<u32> = ix.candidate_files(q)
+    let mut_brute: u64 = 0u64
+    let i: u64 = 0
+    while i < texts.len() {
+        if std.text.contains(lower_ascii(texts[i]), "index_doc") { mut_brute += 1u64 }
+        i += 1u64
+    }
+    assert cands.len() == mut_brute
+    assert cands.len() < ix.files.len()
+    // an impossible literal prunes everything
+    let none: Vec<u32> = ix.candidate_files(parse_query("zzzqxj"))
+    assert none.len() == 0u64
+    // short terms (< 3 bytes) cannot prune: every file stays a candidate
+    let short: Vec<u32> = ix.candidate_files(parse_query("fn"))
+    assert short.len() == ix.files.len()
+}
+
+test "unicode content survives tokenization and search" {
+    let text: str = "// café comment\npub fn greeting() -> str { \"héllo wörld\" }\nlet π: u64 = 3u64\n"
+    let b: IndexBuilder = IndexBuilder.new()
+    let _ = IndexBuilder.add_file(mut b, "src/uni.blood", text, 1u64)
+    let ix: CodeIndex = IndexBuilder.finish(b)
+    let texts: Vec<str> = [text]
+    let r: SearchResult = ix.search_texts(texts.view_of(), parse_query("héllo"), 10u64)
+    assert r.hits.len() == 1u64
+    assert r.hits[0].col == 29u64
+    let syms: Vec<Symbol> = ix.outline(0u32)
+    assert syms.len() == 1u64
+    assert syms[0].name == "greeting"
+}

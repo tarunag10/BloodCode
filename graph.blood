@@ -435,7 +435,7 @@ priv fn go_dir_lookup(tbl: [PathSuffix], spec: str) -> Option<u32> {
 }
 
 /// Resolves every file's imports into deduplicated, sorted edges (self edges dropped).
-pub fn resolve_edges(paths: [str], langs: [u8], imports: Vec<FileImports>) -> Vec<Edge> {
+pub fn resolve_edges(paths: [str], langs: [u8], imports: [FileImports]) -> Vec<Edge> {
     let tbl: Vec<PathSuffix> = build_suffix_table(paths)
     let out: Vec<Edge> = Vec.with_capacity<Edge>(imports.len() * 2u64)
     for fi in imports {

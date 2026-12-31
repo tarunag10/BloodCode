@@ -1,0 +1,278 @@
+namespace bloodcode
+
+/// Query AST. Terms are ANDed; each clause is a positive or negated filter.
+pub struct Clause {
+    pub negated: bool,
+    pub kind: str,
+    pub value: str,
+}
+
+pub struct Query {
+    pub clauses: Vec<Clause>,
+    pub limit: u64,
+    pub raw: str,
+}
+
+pub fn Query.new() -> Query {
+    Query { clauses: Vec.new<Clause>(), limit: 0u64, raw: "".clone() }
+}
+
+/// Splits `s` on spaces, keeping double-quoted segments together. Slices on ASCII boundaries so
+/// multi-byte UTF-8 scalars are never cut.
+priv fn split_terms(s: str) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity<str>(4)
+    let i: u64 = 0
+    while i < s.len() {
+        while i < s.len() && (std.text.byte(s, i) == 32u8 || std.text.byte(s, i) == 9u8) { i += 1 }
+        if i >= s.len() { break }
+        let start: u64 = i
+        let in_quote: bool = false
+        while i < s.len() {
+            let b: u8 = std.text.byte(s, i)
+            if b == 34u8 {
+                in_quote = !in_quote
+                i += 1
+            } else if (b == 32u8 || b == 9u8) && !in_quote {
+                break
+            } else {
+                i += 1
+            }
+        }
+        out.push(slice_str(s, start, i))
+    }
+    out
+}
+
+/// Parses a query string. Syntax: bare terms (literal, AND), `"exact phrase"`, `sym:name`,
+/// `ref:name`, `lang:blood`, `file:*.blood`, `path:apps/`, `def:term`, `not:term`, `re:<pattern>`.
+/// Leading `-` also negates a term. Unknown `key:value` prefixes are treated as literal text.
+pub fn parse_query(text: str) -> Query {
+    let q: Query = Query.new()
+    q.raw = text.clone()
+    let terms: Vec<str> = split_terms(text)
+    for term in terms {
+        let neg: bool = false
+        let body0: str = term.clone()
+        let body: str = if body0.starts_with("not:") && body0.len() > 4u64 {
+            neg = true
+            slice_str(body0, 4u64, body0.len())
+        } else if body0.starts_with("-") && body0.len() > 1u64 && !body0.starts_with("--") {
+            neg = true
+            slice_str(body0, 1u64, body0.len())
+        } else {
+            body0.clone()
+        }
+        if body.len() == 0 { continue }
+        let colon: Option<u64> = try { .Some(std.text.find(body, ":")?) } catch { std.NotFound { .. } => .None }
+        let handled: bool = false
+        if colon is .Some(cpos) {
+            let key: str = slice_str(body, 0, cpos)
+            let val: str = slice_str(body, cpos + 1u64, body.len())
+            if key == "sym" {
+                q.clauses.push(Clause { negated: neg, kind: "sym".clone(), value: val })
+                handled = true
+            } else if key == "ref" {
+                q.clauses.push(Clause { negated: neg, kind: "ref".clone(), value: val })
+                handled = true
+            } else if key == "lang" {
+                q.clauses.push(Clause { negated: neg, kind: "lang".clone(), value: lower_ascii(val) })
+                handled = true
+            } else if key == "file" {
+                q.clauses.push(Clause { negated: neg, kind: "file".clone(), value: val })
+                handled = true
+            } else if key == "path" {
+                q.clauses.push(Clause { negated: neg, kind: "path".clone(), value: val })
+                handled = true
+            } else if key == "def" {
+                q.clauses.push(Clause { negated: neg, kind: "def".clone(), value: val })
+                handled = true
+            } else if key == "re" {
+                if neg {
+                    // negated regex is not supported; keep as a literal clause
+                    q.clauses.push(Clause { negated: false, kind: "term".clone(), value: body.clone() })
+                } else {
+                    q.clauses.push(Clause { negated: false, kind: "re".clone(), value: val })
+                }
+                handled = true
+            }
+        }
+        if !handled {
+            if body.starts_with("\"") && std.text.ends_with(body, "\"") && body.len() >= 2u64 {
+                let inner: str = slice_str(body, 1u64, body.len() - 1u64)
+                if inner.len() > 0 { q.clauses.push(Clause { negated: neg, kind: "phrase".clone(), value: inner }) }
+            } else {
+                q.clauses.push(Clause { negated: neg, kind: "term".clone(), value: body.clone() })
+            }
+        }
+    }
+    q
+}
+
+pub fn Query.is_empty(q: Query) -> bool {
+    q.clauses.len() == 0u64
+}
+
+/// Number of positive clauses (used for ranking weight on exact symbol hits).
+pub fn Query.sym_names(q: Query) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    for c in q.clauses {
+        if (c.kind == "sym" || c.kind == "def") && !c.negated { out.push(c.value.clone()) }
+    }
+    out
+}
+
+/// Lowercased literals that must appear (positive clauses suitable for trigram pruning).
+pub fn Query.positive_literals(q: Query) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity<str>(4)
+    for c in q.clauses {
+        if !c.negated && (c.kind == "term" || c.kind == "phrase") {
+            out.push(lower_ascii(c.value))
+        }
+    }
+    out
+}
+
+/// Glob match supporting `*` (any run), `?` (one byte); `*` also crosses `/`.
+pub fn glob_match(pattern: str, s: str) -> bool {
+    let pi: u64 = 0
+    let si: u64 = 0
+    let star_p: u64 = 0
+    let star_s: u64 = 0
+    let has_star: bool = false
+    while si < s.len() {
+        if pi < pattern.len() && (std.text.byte(pattern, pi) == 63u8 || std.text.byte(pattern, pi) == std.text.byte(s, si)) {
+            pi += 1
+            si += 1
+        } else if pi < pattern.len() && std.text.byte(pattern, pi) == 42u8 {
+            has_star = true
+            star_p = pi
+            star_s = si
+            pi += 1
+        } else if has_star {
+            pi = star_p + 1u64
+            star_s += 1
+            si = star_s
+        } else {
+            return false
+        }
+    }
+    while pi < pattern.len() && std.text.byte(pattern, pi) == 42u8 { pi += 1 }
+    pi == pattern.len()
+}
+
+/// True when `pattern` (`file:` filter) matches the basename, or the whole relative path when the
+/// pattern contains a `/`.
+pub fn file_matches(pattern: str, path: str) -> bool {
+    if std.text.contains(pattern, "/") { return glob_match(pattern, path) }
+    let base_at: u64 = 0
+    let i: u64 = 0
+    while i < path.len() {
+        if std.text.byte(path, i) == 47u8 { base_at = i + 1u64 }
+        i += 1
+    }
+    glob_match(pattern, slice_str(path, base_at, path.len()))
+}
+
+/// Compiled regular expression holder; `invalid` stays true when the pattern was refused so the
+/// evaluator can report it instead of matching nothing silently.
+pub struct Rx {
+    pub matcher: Option<regex.Matcher>,
+    pub invalid: bool,
+    pub pattern: str,
+}
+
+pub fn compile_rx(pattern: str) -> Rx {
+    try {
+        let m: regex.Matcher = regex.Matcher.compile(pattern.clone(), budget: .Runtime)?
+        Rx { matcher: .Some(m), invalid: false, pattern: pattern.clone() }
+    } catch {
+        _ => Rx { matcher: .None, invalid: true, pattern: pattern.clone() }
+    }
+}
+
+/// Whether `rx` matches anywhere in `text`.
+pub fn rx_is_match(rx: Rx, text: str) -> bool {
+    if rx.invalid { return false }
+    match rx.matcher {
+        .Some(m) => regex.is_match(m, text),
+        .None => false,
+    }
+}
+
+/// First match span at or after byte `from`.
+pub fn rx_find_at(rx: Rx, text: str, from: u64) -> Option<(u64, u64)> {
+    if rx.invalid { return .None }
+    match rx.matcher {
+        .Some(m) => match regex.find_at(m, text, from) {
+            .Some(sp) => .Some((sp.lo, sp.hi)),
+            .None => .None,
+        },
+        .None => .None,
+    }
+}
+
+/// First match span (byte offsets) of `rx` in `text`.
+pub fn rx_find(rx: Rx, text: str) -> Option<(u64, u64)> {
+    if rx.invalid { return .None }
+    match rx.matcher {
+        .Some(m) => match regex.find(m, text) {
+            .Some(sp) => .Some((sp.lo, sp.hi)),
+            .None => .None,
+        },
+        .None => .None,
+    }
+}
+
+test "parse bare terms, phrases and filters" {
+    let q: Query = parse_query("foo bar \"exact phrase\" lang:blood path:std/ not:test re:fn\\s+\\w+ sym:index def:parse")
+    assert q.clauses.len() == 9u64
+    assert q.clauses[0].kind == "term" && q.clauses[0].value == "foo" && !q.clauses[0].negated
+    assert q.clauses[1].value == "bar"
+    assert q.clauses[2].kind == "phrase" && q.clauses[2].value == "exact phrase"
+    assert q.clauses[3].kind == "lang" && q.clauses[3].value == "blood"
+    assert q.clauses[4].kind == "path" && q.clauses[4].value == "std/"
+    assert q.clauses[5].negated && q.clauses[5].value == "test"
+    assert q.clauses[6].kind == "re" && q.clauses[6].value == "fn\\s+\\w+"
+    assert q.clauses[7].kind == "sym" && q.clauses[7].value == "index"
+    assert q.clauses[8].kind == "def" && q.clauses[8].value == "parse"
+    let lits: Vec<str> = q.positive_literals()
+    assert lits.len() == 3u64
+    assert lits[0] == "foo"
+    assert lits[2] == "exact phrase"
+    let neg: Query = parse_query("-alpha not:beta gamma")
+    assert neg.clauses.len() == 3u64
+    assert neg.clauses[0].negated && neg.clauses[0].value == "alpha"
+    assert neg.clauses[1].negated && neg.clauses[1].value == "beta"
+    assert !neg.clauses[2].negated
+    let empty_q: Query = parse_query("   ")
+    assert Query.is_empty(empty_q)
+    let unknown: Query = parse_query("http://x")
+    assert unknown.clauses[0].kind == "term"
+    assert unknown.clauses[0].value == "http://x"
+}
+
+test "glob and file filters" {
+    assert glob_match("*.blood", "index.blood")
+    assert !glob_match("*.blood", "index.rs")
+    assert glob_match("std/*", "std/text.blood")
+    assert glob_match("*text*", "std/text.blood")
+    assert glob_match("a?c", "abc")
+    assert !glob_match("a?c", "ac")
+    assert glob_match("exact", "exact")
+    assert file_matches("*.blood", "std/text.blood")
+    assert file_matches("std/*", "std/text.blood")
+    assert !file_matches("*.rs", "std/text.blood")
+}
+
+test "regex compile, match and find" {
+    let rx: Rx = compile_rx("fn\\s+\\w+")
+    assert !rx.invalid
+    assert rx_is_match(rx, "pub fn helper() {}")
+    assert !rx_is_match(rx, "nothing here")
+    let sp: (u64, u64) = rx_find(rx, "x = fn alpha(1)") ?? (0u64, 0u64)
+    assert sp.0 == 4u64
+    assert sp.1 == 12u64
+    let bad: Rx = compile_rx("(unclosed")
+    assert bad.invalid
+    assert !rx_is_match(bad, "anything")
+}
