@@ -300,6 +300,10 @@ index 865, fsio 258, main 429, server 383, web_ui 285, engine_tests 196, server_
 bench.py 357, baseline.py 120, ARCHITECTURE.md 118, package.blood 17 — 5,577 lines of code and
 docs, plus this README (304 lines).
 
+## BloodWorks
+
+Part of the [BloodWorks](https://github.com/tarunag10/BloodWorks) Blood fleet (hub README, catalog and the generated per-repo verification ledger: [docs/FLEET_VERIFICATION.md](https://github.com/tarunag10/BloodWorks/blob/main/docs/FLEET_VERIFICATION.md)).
+
 ## License
 
 MIT — see `LICENSE`.
