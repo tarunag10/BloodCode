@@ -1,0 +1,590 @@
+namespace bloodcode
+
+/// One extracted definition: name, kind tag, 0-based line and enclosing container name.
+pub struct Symbol {
+    pub name: str,
+    pub kind: str,
+    pub line: u64,
+    pub container: str,
+}
+
+pub fn Symbol.is_container(kind: str) -> bool {
+    kind == "impl" || kind == "struct" || kind == "enum" || kind == "trait" || kind == "layer"
+        || kind == "service" || kind == "class" || kind == "interface" || kind == "mod"
+        || kind == "namespace" || kind == "def"
+}
+
+priv fn at_word(s: str, at: u64, w: str) -> Option<u64> {
+    // true when `w` occurs at `at` followed by a non-identifier byte (or end)
+    if at + w.len() > s.len() { return .None }
+    let k: u64 = 0
+    while k < w.len() {
+        if std.text.byte(s, at + k) != std.text.byte(w, k) { return .None }
+        k += 1
+    }
+    let after: u64 = at + w.len()
+    if after < s.len() && is_ident_byte(std.text.byte(s, after)) { return .None }
+    .Some(after)
+}
+
+priv fn skip_spaces(s: str, from: u64) -> u64 {
+    let i: u64 = from
+    while i < s.len() && (std.text.byte(s, i) == 32u8 || std.text.byte(s, i) == 9u8) { i += 1 }
+    i
+}
+
+/// Reads an identifier at `from` (must already be at an identifier start).
+priv fn read_ident(s: str, from: u64) -> str {
+    let i: u64 = from
+    while i < s.len() && is_ident_byte(std.text.byte(s, i)) { i += 1 }
+    slice_str(s, from, i)
+}
+
+/// Reads a (possibly dotted) name at `from`, stopping before whitespace or a delimiter.
+priv fn read_name(s: str, from: u64) -> str {
+    let i: u64 = from
+    while i < s.len() {
+        let b: u8 = std.text.byte(s, i)
+        let ok: bool = is_ident_byte(b) || b == 46u8 || b == 58u8
+        if !ok { break }
+        i += 1
+    }
+    slice_str(s, from, i)
+}
+
+priv fn starts_with_at(s: str, at: u64, p: str) -> bool {
+    if at + p.len() > s.len() { return false }
+    let k: u64 = 0
+    while k < p.len() {
+        if std.text.byte(s, at + k) != std.text.byte(p, k) { return false }
+        k += 1
+    }
+    true
+}
+
+/// Removes a leading `word ` prefix when present (case-sensitive).
+priv fn strip_word(s: str, w: str) -> str {
+    if s.starts_with(w) && s.len() > w.len() {
+        let b: u8 = std.text.byte(s, w.len())
+        if b == 32u8 || b == 9u8 { return std.text.trim_start(slice_str(s, w.len(), s.len())) }
+    }
+    s.clone()
+}
+
+/// Removes leading visibility / modifier words repeatedly (at most `limit` times).
+priv fn strip_words(s: str, words: Vec<str>) -> str {
+    let cur: str = s.clone()
+    let changed: bool = true
+    while changed {
+        changed = false
+        for w in words {
+            let next: str = strip_word(cur, w)
+            if next.len() != cur.len() {
+                cur = next
+                changed = true
+            }
+        }
+    }
+    cur
+}
+
+/// Brace balance of a line, skipping string literals and line comments.
+priv fn brace_delta(line: str) -> i64 {
+    let d: i64 = 0i64
+    let i: u64 = 0
+    let quote: u8 = 0u8
+    while i < line.len() {
+        let b: u8 = std.text.byte(line, i)
+        if quote != 0u8 {
+            if b == 92u8 && i + 1 < line.len() {
+                i += 2
+            } else {
+                if b == quote { quote = 0u8 }
+                i += 1
+            }
+        } else if b == 34u8 || b == 39u8 {
+            quote = b
+            i += 1
+        } else if b == 47u8 && i + 1 < line.len() && std.text.byte(line, i + 1) == 47u8 {
+            break
+        } else {
+            if b == 123u8 { d += 1i64 } else if b == 125u8 { d -= 1i64 }
+            i += 1
+        }
+    }
+    d
+}
+
+/// Inner body of `test "name" {`.
+priv fn quoted_name(s: str, from: u64) -> str {
+    let i: u64 = skip_spaces(s, from)
+    if i >= s.len() { return "" }
+    let q: u8 = std.text.byte(s, i)
+    if q != 34u8 && q != 39u8 { return "" }
+    let start: u64 = i + 1
+    i += 1
+    while i < s.len() && std.text.byte(s, i) != q { i += 1 }
+    slice_str(s, start, i)
+}
+
+priv fn first_ident_after(s: str, from: u64) -> str {
+    let i: u64 = skip_spaces(s, from)
+    if i >= s.len() || !is_ident_start(std.text.byte(s, i)) { return "" }
+    read_ident(s, i)
+}
+
+/// Extraction result for one line: optional symbol.
+struct LineSym {
+    name: str,
+    kind: str,
+    container_kind: str,
+}
+
+priv fn detect_blood(line: str) -> Option<LineSym> {
+    let s: str = line.clone()
+    if s.starts_with("pub ") { s = strip_word(s, "pub") }
+    if s.starts_with("priv ") { s = strip_word(s, "priv") }
+    if s.starts_with("pub(") {
+        let close: u64 = 0
+        let mut_i: u64 = 4
+        while mut_i < s.len() && std.text.byte(s, mut_i) != 41u8 { mut_i += 1 }
+        close = mut_i
+        if close + 1 < s.len() { s = std.text.trim_start(slice_str(s, close + 1, s.len())) }
+    }
+    if at_word(s, 0u64, "fn") is .Some(after) {
+        let name: str = first_ident_after(s, after)
+        if name.len() > 0 { return .Some(LineSym { name, kind: "fn", container_kind: "" }) }
+    }
+    if at_word(s, 0u64, "struct") is .Some(after) {
+        let name: str = first_ident_after(s, after)
+        if name.len() > 0 { return .Some(LineSym { name, kind: "struct", container_kind: "struct" }) }
+    }
+    if at_word(s, 0u64, "enum") is .Some(after) {
+        let name: str = first_ident_after(s, after)
+        if name.len() > 0 { return .Some(LineSym { name, kind: "enum", container_kind: "enum" }) }
+    }
+    if at_word(s, 0u64, "trait") is .Some(after) {
+        let name: str = first_ident_after(s, after)
+        if name.len() > 0 { return .Some(LineSym { name, kind: "trait", container_kind: "trait" }) }
+    }
+    if at_word(s, 0u64, "service") is .Some(after) {
+        let name: str = first_ident_after(s, after)
+        if name.len() > 0 { return .Some(LineSym { name, kind: "service", container_kind: "service" }) }
+    }
+    if at_word(s, 0u64, "layer") is .Some(after) {
+        let name: str = first_ident_after(s, after)
+        if name.len() > 0 { return .Some(LineSym { name, kind: "layer", container_kind: "layer" }) }
+    }
+    if at_word(s, 0u64, "const") is .Some(after) {
+        let name: str = first_ident_after(s, after)
+        if name.len() > 0 { return .Some(LineSym { name, kind: "const", container_kind: "" }) }
+    }
+    if at_word(s, 0u64, "type") is .Some(after) {
+        let name: str = first_ident_after(s, after)
+        if name.len() > 0 { return .Some(LineSym { name, kind: "type", container_kind: "" }) }
+    }
+    if at_word(s, 0u64, "impl") is .Some(after) {
+        let rest: str = std.text.trim_start(slice_str(s, after, s.len()))
+        let name: str = impl_target_name(rest)
+        if name.len() > 0 { return .Some(LineSym { name, kind: "impl", container_kind: "impl" }) }
+    }
+    if at_word(s, 0u64, "test") is .Some(after) {
+        let name: str = quoted_name(s, after)
+        if name.len() > 0 { return .Some(LineSym { name, kind: "test", container_kind: "" }) }
+    }
+    if at_word(s, 0u64, "namespace") is .Some(after) {
+        let name: str = read_name(s, skip_spaces(s, after))
+        if name.len() > 0 { return .Some(LineSym { name, kind: "namespace", container_kind: "namespace" }) }
+    }
+    .None
+}
+
+/// `impl Trait for Type` -> "Trait for Type" (up to `{` or `:`); `impl Type` -> "Type".
+priv fn impl_target_name(rest: str) -> str {
+    let i: u64 = 0
+    while i < rest.len() {
+        let b: u8 = std.text.byte(rest, i)
+        if b == 123u8 || b == 58u8 { break }
+        i += 1
+    }
+    std.text.trim(slice_str(rest, 0, i))
+}
+
+priv fn detect_rust(line: str) -> Option<LineSym> {
+    let mods: Vec<str> = ["pub", "async", "unsafe", "default", "extern", "crate"]
+    let s: str = line.clone()
+    if s.starts_with("pub(") {
+        let mut_i: u64 = 4
+        while mut_i < s.len() && std.text.byte(s, mut_i) != 41u8 { mut_i += 1 }
+        if mut_i + 1 < s.len() { s = std.text.trim_start(slice_str(s, mut_i + 1, s.len())) }
+    }
+    s = strip_words(s, mods)
+    if at_word(s, 0u64, "fn") is .Some(after) {
+        let name: str = first_ident_after(s, after)
+        if name.len() > 0 { return .Some(LineSym { name, kind: "fn", container_kind: "" }) }
+    }
+    if at_word(s, 0u64, "struct") is .Some(after) {
+        let name: str = first_ident_after(s, after)
+        if name.len() > 0 { return .Some(LineSym { name, kind: "struct", container_kind: "struct" }) }
+    }
+    if at_word(s, 0u64, "enum") is .Some(after) {
+        let name: str = first_ident_after(s, after)
+        if name.len() > 0 { return .Some(LineSym { name, kind: "enum", container_kind: "enum" }) }
+    }
+    if at_word(s, 0u64, "trait") is .Some(after) {
+        let name: str = first_ident_after(s, after)
+        if name.len() > 0 { return .Some(LineSym { name, kind: "trait", container_kind: "trait" }) }
+    }
+    if at_word(s, 0u64, "impl") is .Some(after) {
+        let rest: str = std.text.trim_start(slice_str(s, after, s.len()))
+        let name: str = impl_target_name(rest)
+        if name.len() > 0 { return .Some(LineSym { name, kind: "impl", container_kind: "impl" }) }
+    }
+    if at_word(s, 0u64, "mod") is .Some(after) {
+        let name: str = first_ident_after(s, after)
+        if name.len() > 0 { return .Some(LineSym { name, kind: "mod", container_kind: "mod" }) }
+    }
+    if at_word(s, 0u64, "type") is .Some(after) {
+        let name: str = first_ident_after(s, after)
+        if name.len() > 0 { return .Some(LineSym { name, kind: "type", container_kind: "" }) }
+    }
+    if at_word(s, 0u64, "const") is .Some(after) {
+        if at_word(s, skip_spaces(s, after), "fn") is .Some(fafter) {
+            let name: str = first_ident_after(s, fafter)
+            if name.len() > 0 { return .Some(LineSym { name, kind: "fn", container_kind: "" }) }
+        } else {
+            let name: str = first_ident_after(s, after)
+            if name.len() > 0 { return .Some(LineSym { name, kind: "const", container_kind: "" }) }
+        }
+    }
+    if at_word(s, 0u64, "macro_rules") is .Some(_) {
+        let at0: u64 = skip_spaces(s, 12u64)
+        let at1: u64 = if at0 < s.len() { at0 } else { s.len() }
+        let name: str = first_ident_after(s, at1)
+        return .Some(LineSym { name, kind: "macro", container_kind: "" })
+    }
+    .None
+}
+
+priv fn detect_go(line: str) -> Option<LineSym> {
+    let s: str = line
+    if at_word(s, 0u64, "func") is .Some(after) {
+        let mut_i: u64 = skip_spaces(s, after)
+        if mut_i < s.len() && std.text.byte(s, mut_i) == 40u8 {
+            // method: skip the receiver list, then read the method name
+            while mut_i < s.len() && std.text.byte(s, mut_i) != 41u8 { mut_i += 1 }
+            mut_i += 1
+        }
+        let name: str = first_ident_after(s, mut_i)
+        if name.len() > 0 { return .Some(LineSym { name, kind: "func", container_kind: "" }) }
+    }
+    if at_word(s, 0u64, "type") is .Some(after) {
+        let name: str = first_ident_after(s, after)
+        if name.len() > 0 { return .Some(LineSym { name, kind: "type", container_kind: "" }) }
+    }
+    .None
+}
+
+priv fn detect_python(line: str) -> Option<LineSym> {
+    let mods: Vec<str> = ["async"]
+    let s: str = strip_words(line, mods)
+    if at_word(s, 0u64, "def") is .Some(after) {
+        let name: str = first_ident_after(s, after)
+        if name.len() > 0 { return .Some(LineSym { name, kind: "def", container_kind: "def" }) }
+    }
+    if at_word(s, 0u64, "class") is .Some(after) {
+        let name: str = first_ident_after(s, after)
+        if name.len() > 0 { return .Some(LineSym { name, kind: "class", container_kind: "class" }) }
+    }
+    .None
+}
+
+priv fn detect_js(line: str) -> Option<LineSym> {
+    let mods: Vec<str> = ["export", "default", "async", "declare", "abstract"]
+    let s: str = strip_words(line, mods)
+    if at_word(s, 0u64, "function") is .Some(after) {
+        let name: str = first_ident_after(s, after)
+        if name.len() > 0 { return .Some(LineSym { name, kind: "fn", container_kind: "" }) }
+    }
+    if at_word(s, 0u64, "class") is .Some(after) {
+        let name: str = first_ident_after(s, after)
+        if name.len() > 0 { return .Some(LineSym { name, kind: "class", container_kind: "class" }) }
+    }
+    if at_word(s, 0u64, "interface") is .Some(after) {
+        let name: str = first_ident_after(s, after)
+        if name.len() > 0 { return .Some(LineSym { name, kind: "interface", container_kind: "interface" }) }
+    }
+    if at_word(s, 0u64, "enum") is .Some(after) {
+        let name: str = first_ident_after(s, after)
+        if name.len() > 0 { return .Some(LineSym { name, kind: "enum", container_kind: "enum" }) }
+    }
+    if at_word(s, 0u64, "type") is .Some(after) {
+        let name: str = first_ident_after(s, after)
+        if name.len() > 0 { return .Some(LineSym { name, kind: "type", container_kind: "" }) }
+    }
+    if at_word(s, 0u64, "namespace") is .Some(after) {
+        let name: str = first_ident_after(s, after)
+        if name.len() > 0 { return .Some(LineSym { name, kind: "namespace", container_kind: "namespace" }) }
+    }
+    if at_word(s, 0u64, "const") is .Some(after) { return js_binding(s, after) }
+    if at_word(s, 0u64, "let") is .Some(after) { return js_binding(s, after) }
+    .None
+}
+
+/// `const name = (...) => ...` or `const name = function`/`async` is recorded as fn.
+priv fn js_binding(s: str, after: u64) -> Option<LineSym> {
+    let name: str = first_ident_after(s, after)
+    if name.len() == 0 { return .None }
+    let rest: str = slice_str(s, skip_spaces(s, after), s.len())
+    if std.text.contains(rest, "=>") || std.text.contains(rest, "= function") || std.text.contains(rest, "= async") {
+        return .Some(LineSym { name, kind: "fn", container_kind: "" })
+    }
+    .None
+}
+
+priv fn detect_c(line: str) -> Option<LineSym> {
+    let s: str = line
+    if at_word(s, 0u64, "struct") is .Some(after) {
+        let name: str = first_ident_after(s, after)
+        if name.len() > 0 { return .Some(LineSym { name, kind: "struct", container_kind: "struct" }) }
+    }
+    if at_word(s, 0u64, "enum") is .Some(after) {
+        let name: str = first_ident_after(s, after)
+        if name.len() > 0 { return .Some(LineSym { name, kind: "enum", container_kind: "enum" }) }
+    }
+    if at_word(s, 0u64, "typedef") is .Some(after) {
+        let name: str = first_ident_after(s, after)
+        if name.len() > 0 { return .Some(LineSym { name, kind: "typedef", container_kind: "" }) }
+    }
+    // simple one-line function definition: `type name(args) {`
+    if std.text.ends_with(s, "{") && std.text.contains(s, "(") {
+        if s.starts_with("if") || s.starts_with("for") || s.starts_with("while") || s.starts_with("switch") || s.starts_with("return") || std.text.contains(s, "=") {
+            return .None
+        }
+        let lp: u64 = 0
+        let mut_i: u64 = 0
+        while mut_i < s.len() {
+            if std.text.byte(s, mut_i) == 40u8 { lp = mut_i; break }
+            mut_i += 1
+        }
+        let mut_j: u64 = lp
+        while mut_j > 0u64 && (std.text.byte(s, mut_j - 1u64) == 32u8 || std.text.byte(s, mut_j - 1u64) == 42u8) { mut_j -= 1u64 }
+        let mut_k: u64 = mut_j
+        while mut_k > 0u64 && is_ident_byte(std.text.byte(s, mut_k - 1u64)) { mut_k -= 1u64 }
+        let name: str = slice_str(s, mut_k, mut_j)
+        if name.len() > 0 { return .Some(LineSym { name, kind: "fn", container_kind: "" }) }
+    }
+    .None
+}
+
+priv fn detect_md(line: str) -> Option<LineSym> {
+    let s: str = line
+    if s.starts_with("#") {
+        let h: u64 = 0
+        while h < s.len() && std.text.byte(s, h) == 35u8 { h += 1 }
+        if h <= 6u64 && h < s.len() {
+            let name: str = std.text.trim(slice_str(s, h, s.len()))
+            if name.len() > 0 { return .Some(LineSym { name, kind: "heading", container_kind: "" }) }
+        }
+    }
+    .None
+}
+
+priv fn detect_toml(line: str) -> Option<LineSym> {
+    let s: str = line
+    if s.starts_with("[") {
+        let e: u64 = 1
+        while e < s.len() && std.text.byte(s, e) != 93u8 { e += 1 }
+        let name: str = std.text.trim(slice_str(s, 1, e))
+        if name.len() > 0 { return .Some(LineSym { name, kind: "section", container_kind: "" }) }
+    }
+    .None
+}
+
+/// Extracts symbols from `text` for `lang`. Line-based so it is cheap on large corpora;
+/// tracks enclosing containers by brace depth (C-like) or indentation (Python).
+pub fn extract_symbols(text: str, lang: u8) -> Vec<Symbol> {
+    let out: Vec<Symbol> = Vec.with_capacity<Symbol>(16)
+    if lang == LANG_UNKNOWN || lang == LANG_JSON || lang == LANG_MD || lang == LANG_TOML {
+        let mut_no: u64 = 0
+        for line in text.lines() {
+            let trimmed: str = std.text.trim_start(line)
+            let found: Option<LineSym> = match lang {
+                8u8 => detect_md(trimmed),
+                10u8 => detect_toml(trimmed),
+                _ => .None,
+            }
+            if found is .Some(ls) {
+                out.push(Symbol { name: ls.name, kind: ls.kind, line: mut_no, container: "" })
+            }
+            mut_no += 1
+        }
+        return out
+    }
+    if lang == LANG_PYTHON {
+        return extract_python(text)
+    }
+    extract_braced(text, lang)
+}
+
+priv fn extract_python(text: str) -> Vec<Symbol> {
+    let out: Vec<Symbol> = Vec.with_capacity<Symbol>(16)
+    let stack_indent: Vec<u64> = Vec.new<u64>()
+    let stack_name: Vec<str> = Vec.new<str>()
+    let mut_no: u64 = 0
+    for line in text.lines() {
+        let trimmed: str = std.text.trim_start(line)
+        if trimmed.len() > 0 && !trimmed.starts_with("#") {
+            let indent: u64 = line.len() - trimmed.len()
+            while stack_indent.len() > 0u64 && stack_indent[stack_indent.len() - 1u64] >= indent {
+                let _ = stack_indent.try_remove(stack_indent.len() - 1u64)
+                let _ = stack_name.try_remove(stack_name.len() - 1u64)
+            }
+            let container: str = if stack_name.len() > 0u64 { stack_name[stack_name.len() - 1u64].clone() } else { "" }
+            if detect_python(trimmed) is .Some(ls) {
+                out.push(Symbol { name: ls.name.clone(), kind: ls.kind.clone(), line: mut_no, container })
+                if ls.container_kind.len() > 0 {
+                    stack_indent.push(indent)
+                    stack_name.push(ls.name)
+                }
+            }
+        }
+        mut_no += 1
+    }
+    out
+}
+
+priv fn extract_braced(text: str, lang: u8) -> Vec<Symbol> {
+    let out: Vec<Symbol> = Vec.with_capacity<Symbol>(16)
+    let stack_depth: Vec<i64> = Vec.new<i64>()
+    let stack_name: Vec<str> = Vec.new<str>()
+    let mut_depth: i64 = 0i64
+    let mut_no: u64 = 0
+    for line in text.lines() {
+        let trimmed: str = std.text.trim_start(line)
+        let container: str = if stack_name.len() > 0u64 { stack_name[stack_name.len() - 1u64].clone() } else { "" }
+        let mut_found: Option<LineSym> = .None
+        if trimmed.len() > 0 {
+            mut_found = match lang {
+                1u8 => detect_blood(trimmed),
+                2u8 => detect_rust(trimmed),
+                3u8 => detect_go(trimmed),
+                5u8 => detect_js(trimmed),
+                6u8 => detect_js(trimmed),
+                7u8 => detect_c(trimmed),
+                _ => .None,
+            }
+        }
+        if mut_found is .Some(ls) {
+            out.push(Symbol { name: ls.name.clone(), kind: ls.kind.clone(), line: mut_no, container })
+            if ls.container_kind.len() > 0 {
+                stack_depth.push(mut_depth)
+                stack_name.push(ls.name)
+            }
+        }
+        mut_depth += brace_delta(line)
+        while stack_depth.len() > 0u64 && mut_depth <= stack_depth[stack_depth.len() - 1u64] {
+            let _ = stack_depth.try_remove(stack_depth.len() - 1u64)
+            let _ = stack_name.try_remove(stack_name.len() - 1u64)
+        }
+        mut_no += 1
+    }
+    out
+}
+
+test "blood symbols: fn, struct, enum, trait, impl, layer, test, const, namespace" {
+    let text: str = "namespace bloodcode\n\npub struct Index {\n    pub files: u64,\n}\n\npub enum Kind {\n    A,\n}\n\npub fn helper(x: u64) -> u64 {\n    x\n}\n\npriv fn hidden() {}\n\npub trait Store {\n    fn get() -> u64\n}\n\nimpl Store for Index {\n    fn get() -> u64 { 1 }\n}\n\npub layer App: http.App {\n    fn handle() -> u64 { 2 }\n}\n\npub const MAX: u64 = 10\n\ntest \"works\" {\n    assert true\n}\n"
+    let syms: Vec<Symbol> = extract_symbols(text, LANG_BLOOD)
+    let mut_names: str = ""
+    for s in syms {
+        mut_names = "${mut_names}${s.name}|${s.kind}|${s.container}\n"
+    }
+    assert std.text.contains(mut_names, "bloodcode|namespace|")
+    assert std.text.contains(mut_names, "Index|struct|")
+    assert std.text.contains(mut_names, "Kind|enum|")
+    assert std.text.contains(mut_names, "helper|fn|")
+    assert std.text.contains(mut_names, "hidden|fn|")
+    assert std.text.contains(mut_names, "Store|trait|")
+    assert std.text.contains(mut_names, "Store for Index|impl|")
+    assert std.text.contains(mut_names, "App|layer|")
+    assert std.text.contains(mut_names, "handle|fn|App")
+    assert std.text.contains(mut_names, "MAX|const|")
+    assert std.text.contains(mut_names, "works|test|")
+}
+
+test "rust symbols: fn, struct, enum, trait, impl, mod, const fn" {
+    let text: str = "pub struct Point { x: i32 }\npub enum Color { Red }\npub trait Draw { fn draw(&self); }\nimpl Draw for Point {\n    pub fn draw(&self) {}\n}\nmod util;\npub async fn run() {}\npub const fn fast() -> u64 { 1u64 }\npub const N: u64 = 2u64;\n"
+    let syms: Vec<Symbol> = extract_symbols(text, LANG_RUST)
+    let mut_names: str = ""
+    for s in syms {
+        mut_names = "${mut_names}${s.name}|${s.kind}|${s.container}\n"
+    }
+    assert std.text.contains(mut_names, "Point|struct|")
+    assert std.text.contains(mut_names, "Color|enum|")
+    assert std.text.contains(mut_names, "Draw|trait|")
+    assert std.text.contains(mut_names, "Draw for Point|impl|")
+    assert std.text.contains(mut_names, "draw|fn|Draw for Point")
+    assert std.text.contains(mut_names, "util|mod|")
+    assert std.text.contains(mut_names, "run|fn|")
+    assert std.text.contains(mut_names, "fast|fn|")
+    assert std.text.contains(mut_names, "N|const|")
+}
+
+test "go symbols: func, method, type" {
+    let text: str = "package main\n\ntype Server struct {\n\tport int\n}\n\nfunc New() *Server {\n\treturn nil\n}\n\nfunc (s *Server) Start() error {\n\treturn nil\n}\n"
+    let syms: Vec<Symbol> = extract_symbols(text, LANG_GO)
+    let mut_names: str = ""
+    for s in syms {
+        mut_names = "${mut_names}${s.name}|${s.kind}\n"
+    }
+    assert std.text.contains(mut_names, "Server|type")
+    assert std.text.contains(mut_names, "New|func")
+    assert std.text.contains(mut_names, "Start|func")
+}
+
+test "python symbols: class, def, async def, nested container" {
+    let text: str = "import os\n\nclass Store:\n    def get(self, key):\n        return key\n\n    async def put(self, key, value):\n        self.data[key] = value\n\ndef top_level():\n    pass\n"
+    let syms: Vec<Symbol> = extract_symbols(text, LANG_PYTHON)
+    let mut_names: str = ""
+    for s in syms {
+        mut_names = "${mut_names}${s.name}|${s.kind}|${s.container}\n"
+    }
+    assert std.text.contains(mut_names, "Store|class|")
+    assert std.text.contains(mut_names, "get|def|Store")
+    assert std.text.contains(mut_names, "put|def|Store")
+    assert std.text.contains(mut_names, "top_level|def|")
+}
+
+test "js and ts symbols: function, class, const arrow, interface, type" {
+    let text: str = "export function alpha() {}\nexport class Widget {\n  render() {}\n}\nconst handler = (x) => x + 1\nconst value = 3\ninterface Props {\n  a: string\n}\ntype Id = string\n"
+    let syms: Vec<Symbol> = extract_symbols(text, LANG_TS)
+    let mut_names: str = ""
+    for s in syms {
+        mut_names = "${mut_names}${s.name}|${s.kind}\n"
+    }
+    assert std.text.contains(mut_names, "alpha|fn")
+    assert std.text.contains(mut_names, "Widget|class")
+    assert std.text.contains(mut_names, "handler|fn")
+    assert !std.text.contains(mut_names, "value|")
+    assert std.text.contains(mut_names, "Props|interface")
+    assert std.text.contains(mut_names, "Id|type")
+}
+
+test "c, markdown and toml symbols" {
+    let c_src: str = "struct Node { int x; };\nenum Mode { A, B };\nint add(int a, int b) {\n    return a + b;\n}\n"
+    let cs: Vec<Symbol> = extract_symbols(c_src, LANG_C)
+    let mut_c: str = ""
+    for s in cs { mut_c = "${mut_c}${s.name}|${s.kind}\n" }
+    assert std.text.contains(mut_c, "Node|struct")
+    assert std.text.contains(mut_c, "Mode|enum")
+    assert std.text.contains(mut_c, "add|fn")
+    let md: str = "# Title\n\n## Section Two\n\ntext\n"
+    let ms: Vec<Symbol> = extract_symbols(md, LANG_MD)
+    assert ms.len() == 2u64
+    assert ms[1].name == "Section Two"
+    assert ms[1].kind == "heading"
+    let toml_src: str = "[package]\nname = \"x\"\n\n[dependencies]\n"
+    let ts: Vec<Symbol> = extract_symbols(toml_src, LANG_TOML)
+    assert ts.len() == 2u64
+    assert ts[0].name == "package"
+}

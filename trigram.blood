@@ -1,0 +1,466 @@
+namespace bloodcode
+
+/// 3-byte window packed big-endian into 24 bits: (a << 16) | (b << 8) | c.
+pub fn trigram_key(a: u8, b: u8, c: u8) -> u32 {
+    (a.to_u32() << 16u32) | (b.to_u32() << 8u32) | c.to_u32()
+}
+
+pub const TSLOT_EMPTY: u32 = 4294967295u32
+
+pub struct TrigramEntry {
+    pub key: u32,
+    /// Gap-encoded varint posting list of file ids, ascending.
+    pub postings: Vec<u8>,
+}
+
+/// Sorted trigram table: unique 3-byte keys with gap-encoded file id postings.
+pub struct TrigramTable {
+    pub entries: Vec<TrigramEntry>,
+    pub posting_total: u64,
+}
+
+pub fn TrigramTable.new() -> TrigramTable {
+    TrigramTable { entries: Vec.new<TrigramEntry>(), posting_total: 0u64 }
+}
+
+pub fn TrigramTable.len(t: TrigramTable) -> u64 {
+    t.entries.len()
+}
+
+/// Number of postings (file references) across all trigrams.
+pub fn TrigramTable.posting_count(t: TrigramTable) -> u64 {
+    t.posting_total
+}
+
+/// Encodes ascending unique file ids as gap varints: first id absolute, then id - prev.
+pub fn encode_postings(ids: [u32]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(ids.len() + 4)
+    let prev: u32 = 0
+    let first: bool = true
+    let i: u64 = 0
+    while i < ids.len() {
+        let id: u32 = ids[i]
+        let gap: u32 = if first { id } else { id - prev }
+        let x: u64 = gap.to_u64()
+        put_varint(mut out, x)
+        prev = id
+        first = false
+        i += 1
+    }
+    out
+}
+
+pub fn put_varint(mut out: Vec<u8>, x: u64) {
+    let v: u64 = x
+    while v >= 128u64 {
+        out.push((v & 127u64).to_u8() | 128u8)
+        v >>= 7u64
+    }
+    out.push(v.to_u8())
+}
+
+/// Reads a varint at `at`; returns (value, next offset) or None past the end.
+pub fn read_varint(data: [u8], mut at: u64) -> Option<(u64, u64)> {
+    let v: u64 = 0
+    let shift: u64 = 0
+    while at < data.len() && shift < 64u64 {
+        let b: u8 = data[at]
+        at += 1
+        v |= (b & 127u8).to_u64() << shift
+        if b < 128u8 { return .Some((v, at)) }
+        shift += 7u64
+    }
+    .None
+}
+
+pub fn decode_postings(bytes: [u8]) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity<u32>(bytes.len())
+    let at: u64 = 0
+    let prev: u32 = 0
+    let first: bool = true
+    while at < bytes.len() {
+        let parsed: Option<(u64, u64)> = read_varint(bytes, mut at)
+        match parsed {
+            .Some(pair) => {
+                let v: u64 = pair.0
+                at = pair.1
+                let id: u32 = if first { v.to_u32() } else { (prev.to_u64() + v).to_u32() }
+                out.push(id)
+                prev = id
+                first = false
+            }
+            .None => break,
+        }
+    }
+    out
+}
+
+/// Finds the entry for `key` by binary search over the sorted table.
+pub fn TrigramTable.find(t: TrigramTable, key: u32) -> Option<u64> {
+    let lo: u64 = 0
+    let hi: u64 = t.entries.len()
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2
+        let k: u32 = t.entries[mid].key
+        if k == key { return .Some(mid) }
+        if k < key { lo = mid + 1 } else { hi = mid }
+    }
+    .None
+}
+
+pub fn TrigramTable.postings(t: TrigramTable, key: u32) -> Vec<u32> {
+    match TrigramTable.find(t, key) {
+        .Some(i) => decode_postings(t.entries[i].postings.view_of()),
+        .None => Vec.new<u32>(),
+    }
+}
+
+priv fn hash_key(k: u32) -> u64 {
+    let x: u32 = k.wrapping_mul(2654435761u32)
+    let y: u32 = x ^ (x >> 16u32)
+    let z: u32 = y.wrapping_mul(2246822519u32)
+    (z ^ (z >> 13u32)).to_u64()
+}
+
+/// Incremental trigram indexer: open-addressed trigram -> file-id hash table with postings kept
+/// as an intrusive linked list over two flat `Vec<u32>`s (rehash only moves copyable u32s).
+pub struct TrigramBuilder {
+    keys: Vec<u32>,
+    heads: Vec<u32>,
+    node_file: Vec<u32>,
+    node_next: Vec<u32>,
+    count: u64,
+}
+
+pub fn TrigramBuilder.new() -> TrigramBuilder {
+    TrigramBuilder.init(1024u64)
+}
+
+priv fn TrigramBuilder.init(cap: u64) -> TrigramBuilder {
+    let keys: Vec<u32> = Vec.with_capacity<u32>(cap)
+    let heads: Vec<u32> = Vec.with_capacity<u32>(cap)
+    let i: u64 = 0
+    while i < cap {
+        keys.push(TSLOT_EMPTY)
+        heads.push(0u32)
+        i += 1
+    }
+    TrigramBuilder {
+        keys,
+        heads,
+        node_file: Vec.with_capacity<u32>(4096),
+        node_next: Vec.with_capacity<u32>(4096),
+        count: 0u64,
+    }
+}
+
+pub fn TrigramBuilder.key_count(b: TrigramBuilder) -> u64 {
+    b.count
+}
+
+pub fn TrigramBuilder.posting_nodes(b: TrigramBuilder) -> u64 {
+    b.node_file.len()
+}
+
+priv fn grow(mut b: TrigramBuilder) {
+    let new_cap: u64 = b.keys.len() * 2u64
+    let keys: Vec<u32> = Vec.with_capacity<u32>(new_cap)
+    let heads: Vec<u32> = Vec.with_capacity<u32>(new_cap)
+    let i: u64 = 0
+    while i < new_cap {
+        keys.push(TSLOT_EMPTY)
+        heads.push(0u32)
+        i += 1
+    }
+    let mask: u64 = new_cap - 1u64
+    let old_n: u64 = b.keys.len()
+    let mut_i: u64 = 0
+    while mut_i < old_n {
+        let k: u32 = b.keys[mut_i]
+        if k != TSLOT_EMPTY {
+            let mut_slot: u64 = hash_key(k) & mask
+            while keys[mut_slot] != TSLOT_EMPTY { mut_slot = (mut_slot + 1u64) & mask }
+            keys[mut_slot] = k
+            heads[mut_slot] = b.heads[mut_i]
+        }
+        mut_i += 1
+    }
+    b.keys = keys
+    b.heads = heads
+}
+
+/// Adds `file_id` to the posting list of every key in `keys` (distinct keys, any order).
+pub fn TrigramBuilder.add_keys(mut b: TrigramBuilder, file_id: u32, keys: Vec<u32>) {
+    let idx: u64 = 0
+    while idx < keys.len() {
+        let k: u32 = keys[idx]
+        let mask: u64 = b.keys.len() - 1u64
+        let mut_slot: u64 = hash_key(k) & mask
+        let mut_found: bool = false
+        while b.keys[mut_slot] != TSLOT_EMPTY {
+            if b.keys[mut_slot] == k {
+                let node: u64 = b.node_file.len()
+                b.node_file.push(file_id)
+                b.node_next.push(b.heads[mut_slot])
+                b.heads[mut_slot] = (node + 1u64).to_u32()
+                mut_found = true
+                break
+            }
+            mut_slot = (mut_slot + 1u64) & mask
+        }
+        if !mut_found {
+            b.keys[mut_slot] = k
+            b.count += 1u64
+            let node: u64 = b.node_file.len()
+            b.node_file.push(file_id)
+            b.node_next.push(0u32)
+            b.heads[mut_slot] = (node + 1u64).to_u32()
+            if b.count * 10u64 >= b.keys.len() * 7u64 {
+                grow(mut b)
+            }
+        }
+        idx += 1
+    }
+}
+
+/// Adds trigrams of `text` (lowercased projection) for `file_id`.
+pub fn TrigramBuilder.add_text(mut b: TrigramBuilder, file_id: u32, text: str) {
+    let lowered: Vec<u8> = lower_bytes(text)
+    TrigramBuilder.add_bytes(mut b, file_id, lowered.view_of())
+}
+
+/// Adds trigrams of raw (already lowercased) bytes: dedupes per file, then inserts.
+pub fn TrigramBuilder.add_bytes(mut b: TrigramBuilder, file_id: u32, bytes: [u8]) {
+    if bytes.len() < 3 {
+        return
+    }
+    let all: Vec<u32> = Vec.with_capacity<u32>(bytes.len() - 2u64)
+    let i: u64 = 0
+    while i + 2u64 < bytes.len() {
+        all.push(trigram_key(bytes[i], bytes[i + 1u64], bytes[i + 2u64]))
+        i += 1
+    }
+    all.sort_by(|x: u32, y: u32| -> std.Ordering { x.cmp(y) })
+    let uniq: Vec<u32> = Vec.with_capacity<u32>(all.len())
+    for k in all {
+        if uniq.len() == 0u64 || uniq[uniq.len() - 1u64] != k { uniq.push(k) }
+    }
+    TrigramBuilder.add_keys(mut b, file_id, uniq)
+}
+
+/// Turns the builder into a sorted table with gap-encoded postings.
+pub fn TrigramBuilder.finish(b: TrigramBuilder) -> TrigramTable {
+    let entries: Vec<TrigramEntry> = Vec.with_capacity<TrigramEntry>(b.count)
+    let n: u64 = b.keys.len()
+    let i: u64 = 0
+    while i < n {
+        let k: u32 = b.keys[i]
+        if k != TSLOT_EMPTY {
+            // walk the chain (descending file ids) into an ascending Vec<u32>
+            let desc: Vec<u32> = Vec.with_capacity<u32>(4)
+            let mut_head: u32 = b.heads[i]
+            while mut_head != 0u32 {
+                let node: u64 = (mut_head - 1u32).to_u64()
+                desc.push(b.node_file[node])
+                mut_head = b.node_next[node]
+            }
+            let m: u64 = desc.len()
+            let ids: Vec<u32> = Vec.with_capacity<u32>(m)
+            let mut_j: u64 = 0
+            while mut_j < m {
+                ids.push(desc[m - 1u64 - mut_j])
+                mut_j += 1
+            }
+            entries.push(TrigramEntry { key: k, postings: encode_postings(ids.view_of()) })
+        }
+        i += 1
+    }
+    entries.sort_by(|x: TrigramEntry, y: TrigramEntry| -> std.Ordering { x.key.cmp(y.key) })
+    let total: u64 = 0
+    for e in entries { total += decode_postings(e.postings.view_of()).len() }
+    TrigramTable { entries, posting_total: total }
+}
+
+/// Intersects two ascending id lists.
+pub fn intersect_sorted(a: [u32], b: [u32]) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity<u32>(if a.len() < b.len() { a.len() } else { b.len() })
+    let mut_i: u64 = 0
+    let mut_j: u64 = 0
+    while mut_i < a.len() && mut_j < b.len() {
+        if a[mut_i] == b[mut_j] {
+            out.push(a[mut_i])
+            mut_i += 1
+            mut_j += 1
+        } else if a[mut_i] < b[mut_j] {
+            mut_i += 1
+        } else {
+            mut_j += 1
+        }
+    }
+    out
+}
+
+/// Candidate file ids for a lowercased literal. A literal shorter than 3 bytes cannot be pruned
+/// and returns every file id. Any missing trigram means no candidates.
+pub fn TrigramTable.candidates(t: TrigramTable, lowered_literal: str, total_files: u32) -> Vec<u32> {
+    if lowered_literal.len() < 3u64 {
+        let out: Vec<u32> = Vec.with_capacity<u32>(total_files.to_u64())
+        let i: u64 = 1u64
+        while i <= total_files.to_u64() {
+            out.push((i - 1u64).to_u32())
+            i += 1
+        }
+        return out
+    }
+    let keys: Vec<u32> = trigram_keys_of(lowered_literal)
+    let lists: Vec<Vec<u32>> = Vec.with_capacity<Vec<u32>>(keys.len())
+    for k in keys {
+        match TrigramTable.find(t, k) {
+            .Some(i) => lists.push(decode_postings(t.entries[i].postings.view_of())),
+            .None => return Vec.new<u32>(),
+        }
+    }
+    if lists.len() == 0u64 {
+        return Vec.new<u32>()
+    }
+    lists.sort_by(|x: Vec<u32>, y: Vec<u32>| -> std.Ordering { x.len().cmp(y.len()) })
+    let mut_acc: Vec<u32> = lists[0].clone()
+    for idx in 1..lists.len() {
+        mut_acc = intersect_sorted(mut_acc.view_of(), lists[idx].view_of())
+        if mut_acc.len() == 0u64 { break }
+    }
+    mut_acc
+}
+
+/// Distinct sorted trigram keys of `text` (lowercased by the caller when needed).
+pub fn trigram_keys_of(text: str) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity<u32>(if text.len() > 2u64 { text.len() - 2u64 } else { 0u64 })
+    if text.len() < 3u64 { return out }
+    let i: u64 = 0
+    while i + 2u64 < text.len() {
+        out.push(trigram_key(std.text.byte(text, i), std.text.byte(text, i + 1u64), std.text.byte(text, i + 2u64)))
+        i += 1
+    }
+    out.sort_by(|x: u32, y: u32| -> std.Ordering { x.cmp(y) })
+    let uniq: Vec<u32> = Vec.with_capacity<u32>(out.len())
+    for k in out {
+        if uniq.len() == 0u64 || uniq[uniq.len() - 1u64] != k { uniq.push(k) }
+    }
+    uniq
+}
+
+/// True when the lowercased literal occurs in the lowercased text (exact verification).
+pub fn contains_lowered(lowered_text: str, lowered_literal: str) -> bool {
+    std.text.contains(lowered_text, lowered_literal)
+}
+
+test "trigram key packs three bytes" {
+    assert trigram_key(97u8, 98u8, 99u8) == 6382179u32
+    assert trigram_key(0u8, 0u8, 0u8) == 0u32
+    assert trigram_key(255u8, 0u8, 1u8) == 16711681u32
+}
+
+test "varint round trips" {
+    let out: Vec<u8> = Vec.new<u8>()
+    put_varint(mut out, 0u64)
+    put_varint(mut out, 1u64)
+    put_varint(mut out, 127u64)
+    put_varint(mut out, 128u64)
+    put_varint(mut out, 300u64)
+    put_varint(mut out, 999999999u64)
+    let at: u64 = 0
+    let expect: Vec<u64> = [0u64, 1u64, 127u64, 128u64, 300u64, 999999999u64]
+    let i: u64 = 0
+    while i < expect.len() {
+        let parsed: (u64, u64) = read_varint(out.view_of(), mut at) ?? (0u64, 0u64)
+        assert parsed.0 == expect[i]
+        at = parsed.1
+        i += 1
+    }
+    assert at == out.len()
+}
+
+test "posting lists round trip" {
+    let ids: Vec<u32> = [0u32, 1u32, 5u32, 6u32, 200u32, 4000u32]
+    let bytes: Vec<u8> = encode_postings(ids.view_of())
+    let back: Vec<u32> = decode_postings(bytes.view_of())
+    assert back.len() == ids.len()
+    let i: u64 = 0
+    while i < ids.len() {
+        assert back[i] == ids[i]
+        i += 1
+    }
+}
+
+test "trigram candidates verified equal brute force" {
+    let docs: Vec<str> = [
+        "pub fn alpha beta gamma",
+        "gamma delta alpha",
+        "nothing here at all",
+        "ALPHA BETA and lowercase gamma",
+        "trigram trigram trigram",
+    ]
+    let tb: TrigramBuilder = TrigramBuilder.new()
+    let i: u64 = 0
+    while i < docs.len() {
+        TrigramBuilder.add_text(mut tb, i.to_u32(), docs[i])
+        i += 1
+    }
+    let table: TrigramTable = TrigramBuilder.finish(tb)
+    assert TrigramTable.len(table) > 5u64
+    let queries: Vec<str> = ["alpha", "gamma delta", "pha be", "nothing", "trigram", "absent word", "zz"]
+    for q in queries {
+        let lq: str = lower_ascii(q)
+        let cands: Vec<u32> = TrigramTable.candidates(table, lq, docs.len().to_u32())
+        let brute: Vec<u32> = Vec.new<u32>()
+        let mut_i: u64 = 0
+        while mut_i < docs.len() {
+            if contains_lowered(lower_ascii(docs[mut_i]), lq) { brute.push(mut_i.to_u32()) }
+            mut_i += 1
+        }
+        let verified: Vec<u32> = Vec.new<u32>()
+        for c in cands {
+            if contains_lowered(lower_ascii(docs[c.to_u64()]), lq) { verified.push(c) }
+        }
+        assert verified.len() == brute.len()
+        let mut_k: u64 = 0
+        while mut_k < brute.len() {
+            assert verified[mut_k] == brute[mut_k]
+            mut_k += 1
+        }
+    }
+}
+
+test "candidate pruning rejects impossible trigrams" {
+    let tb: TrigramBuilder = TrigramBuilder.new()
+    TrigramBuilder.add_text(mut tb, 0u32, "fn main() { println!(\"hello\") }")
+    TrigramBuilder.add_text(mut tb, 1u32, "struct Point { x: u64 }")
+    let table: TrigramTable = TrigramBuilder.finish(tb)
+    let c1: Vec<u32> = TrigramTable.candidates(table, "println", 2u32)
+    assert c1.len() == 1u64 && c1[0] == 0u32
+    let c2: Vec<u32> = TrigramTable.candidates(table, "struct", 2u32)
+    assert c2.len() == 1u64 && c2[0] == 1u32
+    let c3: Vec<u32> = TrigramTable.candidates(table, "zzzz", 2u32)
+    assert c3.len() == 0u64
+    let c4: Vec<u32> = TrigramTable.candidates(table, "ab", 2u32)
+    assert c4.len() == 2u64
+}
+
+test "builder grows past its initial capacity" {
+    let tb: TrigramBuilder = TrigramBuilder.new()
+    let i: u64 = 0
+    while i < 2000u64 {
+        // distinct trigrams per file via 3-byte key packed from the counter
+        let a: u8 = ((i / 65536u64) % 256u64).to_u8()
+        let b: u8 = ((i / 256u64) % 256u64).to_u8()
+        let c: u8 = (i % 256u64).to_u8()
+        let ks: Vec<u32> = [trigram_key(a, b, c)]
+        TrigramBuilder.add_keys(mut tb, i.to_u32(), ks)
+        i += 1
+    }
+    assert TrigramBuilder.key_count(tb) == 2000u64
+    let table: TrigramTable = TrigramBuilder.finish(tb)
+    assert TrigramTable.len(table) == 2000u64
+    let p: Vec<u32> = TrigramTable.postings(table, trigram_key(0u8, 7u8, 207u8))
+    assert p.len() == 1u64 && p[0] == 1999u32
+}

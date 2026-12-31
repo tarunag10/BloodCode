@@ -1,8 +1,11 @@
 build/
 app
-desktop/desktop-app
-evals/eval_app
+bloodcode
 .blood/
 .env
 *.key
 *.pem
+data/
+bench/__pycache__/
+bench/results.md
+*.bcidx

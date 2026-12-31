@@ -1,0 +1,557 @@
+namespace bloodcode
+
+/// One raw import/namespace reference extracted from a file.
+pub struct ImportRef {
+    pub spec: str,
+    pub kind: str,
+}
+
+/// One resolved file -> file edge.
+pub struct Edge {
+    pub from: u32,
+    pub to: u32,
+    pub kind: str,
+}
+
+pub struct FileImports {
+    pub file: u32,
+    pub refs: Vec<ImportRef>,
+}
+
+/// A path suffix (e.g. "std/text.blood", "text.blood") mapped to a file id.
+pub struct PathSuffix {
+    pub key: str,
+    pub file: u32,
+}
+
+priv fn trim(s: str) -> str {
+    std.text.trim(s)
+}
+
+priv fn word_after(s: str, w: str) -> Option<str> {
+    if !s.starts_with(w) { return .None }
+    if s.len() <= w.len() { return .None }
+    let b: u8 = std.text.byte(s, w.len())
+    if b != 32u8 && b != 9u8 { return .None }
+    .Some(std.text.trim(slice_str(s, w.len(), s.len())))
+}
+
+/// First quoted string (single or double quotes) in `s` at or after `from`.
+priv fn quoted_in(s: str, from: u64) -> Option<str> {
+    let i: u64 = from
+    while i < s.len() {
+        let b: u8 = std.text.byte(s, i)
+        if b == 34u8 || b == 39u8 {
+            let start: u64 = i + 1
+            i += 1
+            while i < s.len() && std.text.byte(s, i) != b { i += 1 }
+            if i <= s.len() { return .Some(slice_str(s, start, i)) }
+            return .None
+        }
+        i += 1
+    }
+    .None
+}
+
+/// Text after the first occurrence of `marker` (up to a terminator byte).
+priv fn after_marker(s: str, marker: str, stop: u8) -> Option<str> {
+    let at: u64 = try { std.text.find(s, marker)? } catch { std.NotFound { .. } => return .None }
+    let start: u64 = at + marker.len()
+    let i: u64 = start
+    while i < s.len() && std.text.byte(s, i) != stop { i += 1 }
+    .Some(std.text.trim(slice_str(s, start, i)))
+}
+
+/// Extracts import/namespace references from `text` for `lang`.
+pub fn extract_imports(text: str, lang: u8) -> Vec<ImportRef> {
+    let out: Vec<ImportRef> = Vec.with_capacity<ImportRef>(8)
+    if lang == LANG_BLOOD {
+        for line in text.lines() {
+            let t: str = trim(std.text.trim_start(line))
+            if word_after(t, "namespace") is .Some(rest) {
+                let spec: str = name_prefix(rest)
+                if spec.len() > 0 { out.push(ImportRef { spec, kind: "namespace".clone() }) }
+            } else if word_after(t, "use") is .Some(rest) {
+                let spec: str = name_prefix(rest)
+                if spec.len() > 0 { out.push(ImportRef { spec, kind: "use".clone() }) }
+            }
+        }
+        return out
+    }
+    if lang == LANG_RUST {
+        for line in text.lines() {
+            let t: str = trim(std.text.trim_start(line))
+            let u: str = strip_rust_vis(t)
+            if word_after(u, "mod") is .Some(rest) {
+                // `mod foo;` is an external module; `mod foo { .. }` is inline
+                if std.text.ends_with(rest, ";") {
+                    let spec: str = name_prefix(rest)
+                    if spec.len() > 0 { out.push(ImportRef { spec, kind: "mod".clone() }) }
+                }
+            } else if word_after(u, "use") is .Some(rest) {
+                let spec: str = rust_use_prefix(rest)
+                if spec.len() > 0 { out.push(ImportRef { spec, kind: "use".clone() }) }
+            }
+        }
+        return out
+    }
+    if lang == LANG_PYTHON {
+        for line in text.lines() {
+            let t: str = trim(std.text.trim_start(line))
+            if word_after(t, "from") is .Some(rest) {
+                let spec: str = py_from_spec(rest)
+                if spec.len() > 0 { out.push(ImportRef { spec, kind: "from".clone() }) }
+            } else if word_after(t, "import") is .Some(rest) {
+                // comma separated modules
+                let mut_i: u64 = 0
+                let cur: Vec<u8> = Vec.new<u8>()
+                while mut_i <= rest.len() {
+                    let at_end: bool = mut_i == rest.len()
+                    let b: u8 = if at_end { 44u8 } else { std.text.byte(rest, mut_i) }
+                    if b == 44u8 {
+                        let part: str = trim(std.text.from_utf8_lossy(cur.view_of()))
+                        let spec: str = name_prefix(part)
+                        if spec.len() > 0 { out.push(ImportRef { spec, kind: "import".clone() }) }
+                        cur.clear()
+                    } else if b != 32u8 {
+                        cur.push(b)
+                    }
+                    mut_i += 1
+                }
+            }
+        }
+        return out
+    }
+    if lang == LANG_JS || lang == LANG_TS {
+        for line in text.lines() {
+            let t: str = trim(std.text.trim_start(line))
+            if t.starts_with("import ") || t.starts_with("export ") {
+                let from_at: u64 = try { std.text.find(t, " from ")? } catch { std.NotFound { .. } => 0u64 }
+                let spec: Option<str> = if from_at > 0u64 {
+                    quoted_in(t, 0u64)
+                } else if t.starts_with("import ") {
+                    quoted_in(t, 7u64)
+                } else {
+                    .None
+                }
+                if spec is .Some(sp) {
+                    if sp.len() > 0 { out.push(ImportRef { spec: sp, kind: "import".clone() }) }
+                }
+            }
+            // require("...")
+            let at: u64 = try { std.text.find(t, "require(")? } catch { std.NotFound { .. } => t.len() + 1u64 }
+            if at <= t.len() {
+                if quoted_in(t, at + 8u64) is .Some(sp) {
+                    if sp.len() > 0 { out.push(ImportRef { spec: sp, kind: "require".clone() }) }
+                }
+            }
+        }
+        return out
+    }
+    if lang == LANG_C {
+        for line in text.lines() {
+            let t: str = trim(std.text.trim_start(line))
+            if t.starts_with("#include") {
+                if quoted_in(t, 8u64) is .Some(sp) {
+                    if sp.len() > 0 { out.push(ImportRef { spec: sp, kind: "include".clone() }) }
+                } else {
+                    // angle include <foo/bar.h>
+                    let at: u64 = try { std.text.find(t, "<")? } catch { std.NotFound { .. } => t.len() + 1u64 }
+                    if at <= t.len() {
+                        let gt: u64 = try { std.text.find(t, ">")? } catch { std.NotFound { .. } => at }
+                        if gt > at + 1u64 {
+                            out.push(ImportRef { spec: slice_str(t, at + 1u64, gt), kind: "include".clone() })
+                        }
+                    }
+                }
+            }
+        }
+        return out
+    }
+    if lang == LANG_GO {
+        for line in text.lines() {
+            let t: str = trim(std.text.trim_start(line))
+            if t.starts_with("import ") || t.starts_with("\"") || t.starts_with("import (") {
+                if quoted_in(t, 0u64) is .Some(sp) {
+                    if sp.len() > 0 { out.push(ImportRef { spec: sp, kind: "import".clone() }) }
+                }
+            }
+        }
+        return out
+    }
+    out
+}
+
+priv fn strip_rust_vis(s: str) -> str {
+    let t: str = s
+    if t.starts_with("pub(") {
+        let i: u64 = 4
+        while i < t.len() && std.text.byte(t, i) != 41u8 { i += 1 }
+        if i + 1 < t.len() { return std.text.trim_start(slice_str(t, i + 1, t.len())) }
+    }
+    if t.starts_with("pub ") { return std.text.trim_start(slice_str(t, 4, t.len())) }
+    t.clone()
+}
+
+/// Dotted / path-like name prefix of `s` (stops at whitespace, `;`, `{`, `:`).
+priv fn name_prefix(s: str) -> str {
+    let i: u64 = 0
+    while i < s.len() {
+        let b: u8 = std.text.byte(s, i)
+        let ok: bool = is_ident_byte(b) || b == 46u8 || b == 58u8 || b == 47u8 || b == 45u8
+        if !ok { break }
+        i += 1
+    }
+    slice_str(s, 0, i)
+}
+
+/// `a::b::c::{X, Y}` -> "a::b::c"; plain path kept.
+priv fn rust_use_prefix(rest: str) -> str {
+    let s: str = trim(rest)
+    let mut_i: u64 = 0
+    while mut_i < s.len() {
+        let b: u8 = std.text.byte(s, mut_i)
+        if b == 123u8 || b == 59u8 || b == 32u8 { break }
+        mut_i += 1
+    }
+    let mut_end: u64 = mut_i
+    while mut_end > 0u64 && std.text.byte(s, mut_end - 1u64) == 58u8 { mut_end -= 1u64 }
+    slice_str(s, 0, mut_end)
+}
+
+/// `a.b import c` -> "a.b"; relative dots are preserved.
+priv fn py_from_spec(rest: str) -> str {
+    let s: str = trim(rest)
+    let mut_i: u64 = 0
+    while mut_i < s.len() {
+        let b: u8 = std.text.byte(s, mut_i)
+        if b == 32u8 || b == 9u8 { break }
+        mut_i += 1
+    }
+    slice_str(s, 0, mut_i)
+}
+
+/// Builds the sorted suffix table over every file path (each path contributes every suffix
+/// starting at a segment boundary).
+pub fn build_suffix_table(paths: [str]) -> Vec<PathSuffix> {
+    let out: Vec<PathSuffix> = Vec.with_capacity<PathSuffix>(paths.len() * 4u64)
+    let mut_i: u64 = 0
+    while mut_i < paths.len() {
+        let p: str = paths[mut_i]
+        let n: u64 = p.len()
+        let mut_start: u64 = 0
+        while mut_start < n {
+            out.push(PathSuffix { key: slice_str(p, mut_start, n), file: mut_i.to_u32() })
+            // advance to the byte after the next '/'
+            while mut_start < n && std.text.byte(p, mut_start) != 47u8 { mut_start += 1 }
+            mut_start += 1
+        }
+        mut_i += 1
+    }
+    out.sort_by(|a: PathSuffix, b: PathSuffix| -> std.Ordering {
+        let c: std.Ordering = a.key.cmp(b.key)
+        if c == .Equal { a.file.cmp(b.file) } else { c }
+    })
+    out
+}
+
+/// First file whose path ends with `key` (exact suffix at a segment boundary).
+pub fn suffix_lookup(tbl: [PathSuffix], key: str) -> Option<u32> {
+    if key.len() == 0 { return .None }
+    let lo: u64 = 0
+    let hi: u64 = tbl.len()
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2
+        if tbl[mid].key.cmp(key) == .Less { lo = mid + 1u64 } else { hi = mid }
+    }
+    if lo < tbl.len() && tbl[lo].key == key { return .Some(tbl[lo].file) }
+    .None
+}
+
+priv fn dir_of(path: str) -> str {
+    let last: u64 = 0
+    let mut_seen: bool = false
+    let i: u64 = 0
+    while i < path.len() {
+        if std.text.byte(path, i) == 47u8 { last = i; mut_seen = true }
+        i += 1
+    }
+    if mut_seen { slice_str(path, 0, last) } else { "" }
+}
+
+/// Joins a relative spec onto the directory of `from_path`, resolving `.` and `..` segments.
+pub fn join_relative(from_path: str, spec: str) -> str {
+    let base: str = dir_of(from_path)
+    let segs: Vec<str> = Vec.with_capacity<str>(8)
+    if base.len() > 0 {
+        let mut_i: u64 = 0
+        while mut_i <= base.len() {
+            let start: u64 = mut_i
+            while mut_i < base.len() && std.text.byte(base, mut_i) != 47u8 { mut_i += 1 }
+            if mut_i > start { segs.push(slice_str(base, start, mut_i)) }
+            mut_i += 1
+        }
+    }
+    let mut_j: u64 = 0
+    while mut_j <= spec.len() {
+        let start: u64 = mut_j
+        while mut_j < spec.len() && std.text.byte(spec, mut_j) != 47u8 { mut_j += 1 }
+        let seg: str = slice_str(spec, start, mut_j)
+        if seg == ".." {
+            if segs.len() > 0 { let _ = segs.try_remove(segs.len() - 1u64) }
+        } else if seg.len() > 0 && seg != "." {
+            segs.push(seg)
+        }
+        mut_j += 1
+    }
+    let b: std.text.Builder = std.text.Builder.with_capacity(base.len() + spec.len() + 8)
+    for k in 0..segs.len() {
+        if k > 0u64 { b.push_str("/") }
+        b.push_str(segs[k])
+    }
+    b.finish()
+}
+
+priv fn replace_dots(slash: str) -> str {
+    let b: std.text.Builder = std.text.Builder.with_capacity(slash.len())
+    for i in 0..slash.len() {
+        let c: u8 = std.text.byte(slash, i)
+        if c == 46u8 { b.push_str("/") } else { b.push_str(slice_str(slash, i, i + 1u64)) }
+    }
+    b.finish()
+}
+
+priv fn path_join(a: str, b: str) -> str {
+    if a.len() == 0 { return b.clone() }
+    if b.len() == 0 { return a.clone() }
+    "${a}/${b}"
+}
+
+/// Resolves one import reference to a file id using `tbl`. Returns None when unresolved.
+pub fn resolve_import(tbl: [PathSuffix], from_path: str, spec: str, kind: str, lang: u8) -> Option<u32> {
+    if spec.len() == 0 { return .None }
+    if lang == LANG_BLOOD {
+        let base: str = replace_dots(spec)
+        match suffix_lookup(tbl, "${base}.blood") {
+            .Some(f) => return .Some(f),
+            .None => return suffix_lookup(tbl, base),
+        }
+    }
+    if lang == LANG_RUST {
+        if kind == "mod" {
+            let base: str = join_relative(from_path, spec)
+            if suffix_lookup(tbl, "${base}.rs") is .Some(f) { return .Some(f) }
+            if suffix_lookup(tbl, "${base}/mod.rs") is .Some(f) { return .Some(f) }
+            return .None
+        }
+        // use path: strip crate/self/super, then try longest suffixes first
+        let segs: Vec<str> = split_on(spec, "::")
+        let start: u64 = if segs.len() > 0u64 && (segs[0] == "crate" || segs[0] == "self" || segs[0] == "super") { 1u64 } else { 0u64 }
+        let mut_k: u64 = start
+        while mut_k < segs.len() {
+            let mut_tail: str = ""
+            let mut_i: u64 = mut_k
+            while mut_i < segs.len() {
+                if mut_i > mut_k { mut_tail = "${mut_tail}/" }
+                mut_tail = "${mut_tail}${segs[mut_i]}"
+                mut_i += 1
+            }
+            if suffix_lookup(tbl, "${mut_tail}.rs") is .Some(f) { return .Some(f) }
+            if suffix_lookup(tbl, "${mut_tail}/mod.rs") is .Some(f) { return .Some(f) }
+            mut_k += 1
+        }
+        return .None
+    }
+    if lang == LANG_PYTHON {
+        let base: str = replace_dots(spec)
+        if spec.starts_with(".") {
+            let rel: str = join_relative(from_path, base)
+            if suffix_lookup(tbl, "${rel}.py") is .Some(f) { return .Some(f) }
+            if suffix_lookup(tbl, "${rel}/__init__.py") is .Some(f) { return .Some(f) }
+        }
+        if suffix_lookup(tbl, "${base}.py") is .Some(f) { return .Some(f) }
+        if suffix_lookup(tbl, "${base}/__init__.py") is .Some(f) { return .Some(f) }
+        return .None
+    }
+    if lang == LANG_JS || lang == LANG_TS {
+        if spec.starts_with(".") {
+            let rel: str = join_relative(from_path, spec)
+            let exts: Vec<str> = [".js", ".ts", ".tsx", ".jsx", "/index.js", "/index.ts"]
+            for e in exts {
+                if suffix_lookup(tbl, "${rel}${e}") is .Some(f) { return .Some(f) }
+            }
+            return suffix_lookup(tbl, rel)
+        }
+        let exts: Vec<str> = [".js", ".ts", ".tsx", ".jsx", ""]
+        for e in exts {
+            if suffix_lookup(tbl, "${spec}${e}") is .Some(f) { return .Some(f) }
+        }
+        return .None
+    }
+    if lang == LANG_C {
+        let rel: str = join_relative(from_path, spec)
+        if suffix_lookup(tbl, rel) is .Some(f) { return .Some(f) }
+        return suffix_lookup(tbl, spec)
+    }
+    if lang == LANG_GO {
+        // Go packages are directories; try a file whose path contains spec + "/"
+        return go_dir_lookup(tbl, spec)
+    }
+    .None
+}
+
+priv fn split_on(s: str, sep: str) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity<str>(4)
+    let mut_i: u64 = 0
+    while mut_i <= s.len() {
+        let at: Option<u64> = try { .Some(std.text.find_from(s, sep, mut_i)?) } catch { std.NotFound { .. } => .None }
+        match at {
+            .Some(pos) => {
+                out.push(slice_str(s, mut_i, pos))
+                mut_i = pos + sep.len()
+            }
+            .None => {
+                out.push(slice_str(s, mut_i, s.len()))
+                break
+            }
+        }
+    }
+    out
+}
+
+/// Finds any file under a directory whose path contains `spec + "/"` (first match in suffix
+/// order is not possible, so scan the suffix table for a key starting with the directory).
+priv fn go_dir_lookup(tbl: [PathSuffix], spec: str) -> Option<u32> {
+    let needle: str = "${spec}/"
+    let mut_i: u64 = 0
+    while mut_i < tbl.len() {
+        let k: str = tbl[mut_i].key
+        if k.len() > needle.len() && k.starts_with(needle) {
+            return .Some(tbl[mut_i].file)
+        }
+        mut_i += 1
+    }
+    .None
+}
+
+/// Resolves every file's imports into deduplicated, sorted edges (self edges dropped).
+pub fn resolve_edges(paths: [str], langs: [u8], imports: Vec<FileImports>) -> Vec<Edge> {
+    let tbl: Vec<PathSuffix> = build_suffix_table(paths)
+    let out: Vec<Edge> = Vec.with_capacity<Edge>(imports.len() * 2u64)
+    for fi in imports {
+        let from_id: u32 = fi.file
+        let from_path: str = paths[from_id.to_u64()].clone()
+        let lang: u8 = langs[from_id.to_u64()]
+        for imp in fi.refs {
+            match resolve_import(tbl.view_of(), from_path.clone(), imp.spec, imp.kind, lang) {
+                .Some(to_id) => {
+                    if to_id != from_id {
+                        out.push(Edge { from: from_id, to: to_id, kind: imp.kind.clone() })
+                    }
+                }
+                .None => (),
+            }
+        }
+    }
+    out.sort_by(|a: Edge, b: Edge| -> std.Ordering {
+        if a.from != b.from { return a.from.cmp(b.from) }
+        if a.to != b.to { return a.to.cmp(b.to) }
+        a.kind.cmp(b.kind)
+    })
+    let uniq: Vec<Edge> = Vec.with_capacity<Edge>(out.len())
+    for e in out {
+        let dup: bool = uniq.len() > 0u64 && uniq[uniq.len() - 1u64].from == e.from && uniq[uniq.len() - 1u64].to == e.to
+        if !dup { uniq.push(Edge { from: e.from, to: e.to, kind: e.kind.clone() }) }
+    }
+    uniq
+}
+
+/// Files that import `target`.
+pub fn dependents(edges: [Edge], target: u32) -> Vec<u32> {
+    let out: Vec<u32> = Vec.new<u32>()
+    for e in edges {
+        if e.to == target { out.push(e.from) }
+    }
+    out
+}
+
+/// Files imported by `from_id`.
+pub fn imports_of(edges: [Edge], from_id: u32) -> Vec<u32> {
+    let out: Vec<u32> = Vec.new<u32>()
+    for e in edges {
+        if e.from == from_id { out.push(e.to) }
+    }
+    out
+}
+
+test "extract imports per language" {
+    let b: Vec<ImportRef> = extract_imports("namespace std.text\nuse http.app\n", LANG_BLOOD)
+    assert b.len() == 2u64
+    assert b[0].spec == "std.text" && b[0].kind == "namespace"
+    let r: Vec<ImportRef> = extract_imports("use crate::engine::index::{Index, Query};\nmod util;\nmod inline {\n}\n", LANG_RUST)
+    assert r.len() == 2u64
+    assert r[0].spec == "crate::engine::index"
+    assert r[1].spec == "util" && r[1].kind == "mod"
+    let p: Vec<ImportRef> = extract_imports("import os, sys\nfrom app.util import helper\nfrom .local import x\n", LANG_PYTHON)
+    assert p.len() == 4u64
+    assert p[0].spec == "os"
+    assert p[1].spec == "sys"
+    assert p[2].spec == "app.util" && p[2].kind == "from"
+    assert p[3].spec == ".local"
+    let j: Vec<ImportRef> = extract_imports("import x from './util'\nconst y = require(\"../lib/helper\")\nexport { a } from './other.js'\n", LANG_JS)
+    assert j.len() == 3u64
+    assert j[0].spec == "./util"
+    assert j[1].spec == "../lib/helper"
+    assert j[2].spec == "./other.js"
+    let c: Vec<ImportRef> = extract_imports("#include \"util.h\"\n#include <stdio.h>\n", LANG_C)
+    assert c.len() == 2u64
+    assert c[0].spec == "util.h"
+    assert c[1].spec == "stdio.h"
+}
+
+test "relative path join normalizes dot segments" {
+    assert join_relative("web/src/main.js", "./util") == "web/src/util"
+    assert join_relative("web/src/main.js", "../lib/helper") == "web/lib/helper"
+    assert join_relative("main.py", "a/b") == "a/b"
+}
+
+test "resolve edges across languages" {
+    let paths: Vec<str> = [
+        "pkg/util.blood",
+        "pkg/app.blood",
+        "src/lib.rs",
+        "src/util.rs",
+        "app/main.py",
+        "app/util.py",
+        "web/src/main.js",
+        "web/src/util.js",
+        "c/main.c",
+        "c/util.h",
+    ]
+    let langs: Vec<u8> = [
+        LANG_BLOOD, LANG_BLOOD, LANG_RUST, LANG_RUST, LANG_PYTHON, LANG_PYTHON,
+        LANG_JS, LANG_JS, LANG_C, LANG_C,
+    ]
+    let imps: Vec<FileImports> = [
+        FileImports { file: 0u32, refs: Vec.new<ImportRef>() },
+        FileImports { file: 1u32, refs: extract_imports("namespace pkg.util\n", LANG_BLOOD) },
+        FileImports { file: 2u32, refs: extract_imports("mod util;\n", LANG_RUST) },
+        FileImports { file: 3u32, refs: Vec.new<ImportRef>() },
+        FileImports { file: 4u32, refs: extract_imports("from app.util import x\n", LANG_PYTHON) },
+        FileImports { file: 5u32, refs: Vec.new<ImportRef>() },
+        FileImports { file: 6u32, refs: extract_imports("import u from './util'\n", LANG_JS) },
+        FileImports { file: 7u32, refs: Vec.new<ImportRef>() },
+        FileImports { file: 8u32, refs: extract_imports("#include \"util.h\"\n", LANG_C) },
+        FileImports { file: 9u32, refs: Vec.new<ImportRef>() },
+    ]
+    let edges: Vec<Edge> = resolve_edges(paths.view_of(), langs.view_of(), imps)
+    assert edges.len() == 5u64
+    assert dependents(edges.view_of(), 5u32)[0] == 4u32
+    assert dependents(edges.view_of(), 0u32).len() == 1u64
+    assert dependents(edges.view_of(), 0u32)[0] == 1u32
+    assert dependents(edges.view_of(), 3u32)[0] == 2u32
+    assert dependents(edges.view_of(), 5u32)[0] == 4u32
+    assert dependents(edges.view_of(), 7u32)[0] == 6u32
+    assert dependents(edges.view_of(), 9u32)[0] == 8u32
+    assert imports_of(edges.view_of(), 2u32)[0] == 3u32
+}

@@ -1,1 +1,0 @@
-{"text": "hello world", "edits": [{"offset": 0, "remove": 5, "insert": "goodbye"}, {"offset": 11, "remove": 0, "insert": "!"}]}
