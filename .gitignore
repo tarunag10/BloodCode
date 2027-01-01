@@ -10,3 +10,4 @@ bench/__pycache__/
 bench/results.md
 *.bcidx
 .vercel/
+*.pyc
