@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Measure BloodCode against ripgrep and a pure-Python scanner on the Blood source tree.
 
-Corpus: /home/tarun/work/blood/{std,pkg,apps,compiler} materialized as a hard-link view with the
+Corpus: $BLOOD_SRC/{std,pkg,apps,compiler} materialized as a hard-link view with the
 same skip rules BloodCode uses (binary extensions skipped, NUL sniff in the first 8 KiB, files
 <= 2 MB). Python counts the files and bytes of that view, and all three engines run over that
 exact directory.
 
-    ~/.hermes/cache/scratch/bench-venv/bin/python bench/bench.py
+    python3 bench/bench.py
 
 Writes bench/results.json and prints a markdown table. Medians over 3 runs.
 """
@@ -26,9 +26,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BENCH = ROOT / "bench"
-DEFAULT_SOURCE = Path("/home/tarun/work/blood")
+DEFAULT_SOURCE = Path(os.environ.get("BLOOD_SRC", "blood-src"))
 SOURCE_DIRS = ["std", "pkg", "apps", "compiler"]
-CANONICAL = Path("/home/tarun/.hermes/cache/scratch/blood-bench-canonical")
+CANONICAL = Path("./bench/corpus/blood-canonical")
 RG = "/usr/bin/rg"
 
 SKIP_DIRS = {".git", "node_modules", "target", ".blood", "__pycache__", ".hg", ".svn"}

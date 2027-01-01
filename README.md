@@ -54,7 +54,7 @@ blood build bloodcode.main -o bloodcode
 
 # index a tree (relative paths are stored; the data file is a single binary blob)
 ./bloodcode index tests/corpus --data data/bloodcode.bcidx
-./bloodcode index /home/tarun/work/blood/std --data data/bloodcode.bcidx
+./bloodcode index ${BLOOD_SRC:-blood-src}/std --data data/bloodcode.bcidx
 
 # search: human output is path:line:col: text
 ./bloodcode search 'sym:index_doc' --data data/bloodcode.bcidx --limit 3
@@ -67,10 +67,10 @@ blood build bloodcode.main -o bloodcode
 ./bloodcode stats --data data/bloodcode.bcidx
 
 ./bloodcode bench /path/to/corpus --reps 3      # JSON on stdout
-./bloodcode serve --port 8115 --data data/bloodcode.bcidx --root /home/tarun/work/blood/std
+./bloodcode serve --port 8115 --data data/bloodcode.bcidx --root ${BLOOD_SRC:-blood-src}/std
 ```
 
-Default data path is `data/bloodcode.bcidx`; default root is `/home/tarun/work/blood/std`.
+Default data path is `data/bloodcode.bcidx`; default root is `blood-src/std` (override with `--root` or set `BLOOD_SRC` to a checkout of anomalyco/blood and use `$BLOOD_SRC/std`).
 On `serve` with no data file, the index is seeded from `--root` and saved. `--data` is optional
 once the default file exists. Exit codes: 0 ok, 1 runtime error (message on stderr), 2 usage.
 
@@ -126,7 +126,7 @@ curl -s "http://127.0.0.1:8115/api/graph?path=src/main.blood"
 
 # stats, reindex (rebuilds from root, swaps in place, saves), UI
 curl -s "http://127.0.0.1:8115/api/stats"
-# {"root":"/home/tarun/work/blood/std","files":688,"bytes":26126939,"lines":555312,"symbols":34636,"edges":3,"trigrams":76816,"postings":2158526,"index_bytes":4622797,"index_ns":0,"langs":[...]}
+# {"root":"blood-src/std","files":688,"bytes":26126939,"lines":555312,"symbols":34636,"edges":3,"trigrams":76816,"postings":2158526,"index_bytes":4622797,"index_ns":0,"langs":[...]}
 curl -s -X POST http://127.0.0.1:8115/api/reindex -d "{}"
 # {"files":688,"bytes":26126939,"symbols":34636,"edges":3,"index_bytes":4622797,"index_ns":1075059774,"ms":1075.059774}
 curl -s http://127.0.0.1:8115/ | head -c 100   # <!doctype html> ... dark UI
@@ -181,7 +181,7 @@ Details of the data structures, ranking, path safety and persistence format: `do
 
 Host: AMD EPYC Processor (with IBPB), 8 cores, 23.5 GB RAM, Linux 6.8.0-163-generic, Blood 0.0.28.
 
-- **Corpus**: `/home/tarun/work/blood/{std,pkg,apps,compiler}` materialized as a hard-link view
+- **Corpus**: `$BLOOD_SRC/{std,pkg,apps,compiler}` materialized as a hard-link view
   with BloodCode's skip rules (no `.git`/`node_modules`/`target`/`.blood`/`__pycache__`, binary
   extensions skipped, NUL in first 8 KiB skipped, files ≤ 2 MB): **6,805 files, 241,103,408 bytes
   (229.9 MiB)**, counted by Python.
@@ -237,7 +237,7 @@ Where each engine wins:
   scan. Candidates are validated by exact substring verification, so results are identical.
 
 Raw numbers, per-run times and host info: `bench/results.json`. Reproduce with
-`~/.hermes/cache/scratch/bench-venv/bin/python bench/bench.py`.
+`python3 bench/bench.py`.
 
 ## Not done yet
 

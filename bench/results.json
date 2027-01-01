@@ -12,12 +12,12 @@
   },
   "corpus": {
     "source": [
-      "/home/tarun/work/blood/std",
-      "/home/tarun/work/blood/pkg",
-      "/home/tarun/work/blood/apps",
-      "/home/tarun/work/blood/compiler"
+      "blood-src/std",
+      "blood-src/pkg",
+      "blood-src/apps",
+      "blood-src/compiler"
     ],
-    "view": "/home/tarun/.hermes/cache/scratch/blood-bench-canonical",
+    "view": "./bench/corpus/blood-canonical",
     "files": 6805,
     "bytes": 241103408,
     "skip_rules": "skip .git/node_modules/target/.blood/__pycache__, binary extensions, NUL in first 8 KiB, files > 2 MB"
@@ -35,7 +35,7 @@
     "Xxh64"
   ],
   "blood": {
-    "binary": "/home/tarun/work/blood-fleet/work/BloodCode/bloodcode",
+    "binary": "BloodCode/bloodcode",
     "build_runs": 3,
     "index_ns_median": 15647181251,
     "index_bytes": 35974527,

@@ -2,7 +2,7 @@ namespace bloodcode
 
 const DEFAULT_DATA: str = "data/bloodcode.bcidx"
 const DEFAULT_PORT: str = "8115"
-const DEFAULT_ROOT: str = "/home/tarun/work/blood/std"
+const DEFAULT_ROOT: str = "blood-src/std"
 const DEFAULT_LIMIT: u64 = 20u64
 
 priv fn usage() -> str {
